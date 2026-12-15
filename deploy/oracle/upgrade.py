@@ -46,6 +46,22 @@ def env(container):
     return dict(x.split("=", 1) for x in container["Config"]["Env"])
 
 
+def check_mounts(name, container, config):
+    # A removed declaration is just as dangerous as a changed volume name.
+    declared = {v["target"]: v for v in config["services"][name].get("volumes", [])
+                if v["type"] in ("bind", "volume")}
+    attached = {m["Destination"] for m in container["Mounts"] if m["Type"] in ("bind", "volume")}
+    require(declared.keys() == attached, f"{name} mount drift: check persistent mount destinations")
+    for dest, volume in declared.items():
+        actual = mount(container, dest)
+        source = volume.get("source")
+        if volume["type"] == "volume":
+            source = config.get("volumes", {}).get(source, {}).get("name")
+        observed = actual.get("Name") if actual["Type"] == "volume" else actual["Source"]
+        require(source and observed == source and volume["type"] == actual["Type"]
+                and actual["RW"] == (not volume.get("read_only", False)), f"{name} mount drift at {dest}")
+
+
 def digest(path):
     h = hashlib.sha256()
     with path.open("rb") as stream:
@@ -130,6 +146,10 @@ def main():
     os.umask(0o077)
     require(re.fullmatch(r"[\w./:-]+@sha256:[a-f0-9]{64}", args.image), "Use an image digest")
     target = json.loads(output("docker", "image", "inspect", args.image))[0]
+    version = output("docker", "run", "--rm", "--network", "none", "--entrypoint", "cat", target["Id"], "/app/VERSION")
+    require(re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][\w.-]+)?", version), "Invalid image VERSION")
+    release = "v" + version
+    status_sql = Path(__file__).with_name("worker-status.sql").read_text()
     anchor = inspect(args.api)
     labels = anchor["Config"]["Labels"]
     require(labels.get("com.docker.compose.service") == "api", "Expected a Compose API")
@@ -157,16 +177,7 @@ def main():
         runtime_env = env(container)
         for key, value in service.get("environment", {}).items():
             require(runtime_env.get(key) == value, f"{name} environment drift at {key}")
-        for volume in service.get("volumes", []):
-            if volume["type"] not in ("bind", "volume"):
-                continue
-            actual = mount(container, volume["target"])
-            source = volume["source"]
-            if volume["type"] == "volume":
-                source = original["volumes"][source]["name"]
-            observed = actual.get("Name") if actual["Type"] == "volume" else actual["Source"]
-            require(volume["type"] == actual["Type"] and observed == source,
-                    f"{name} mount drift at {volume['target']}")
+        check_mounts(name, container, original)
         if service.get("command") is not None:
             require(service["command"] == container["Config"]["Cmd"], f"{name} command drift")
     require(live["api"]["Id"] == anchor["Id"], "Wrong project")
@@ -187,10 +198,11 @@ def main():
     require(all(env(live[n]).get("AIHOT_DATA_DIR", "/data") == "/data" for n in ("worker", "api")),
             "Check application data path")
     url = "http://127.0.0.1:" + ports[0]["HostPort"]
-    def healthy():
+    def healthy(expected_release=None):
         with urllib.request.urlopen(url + "/api/health", timeout=5) as r:
             health = json.load(r)
-        return health.get("ok") is True and health.get("db") == "ok"
+        return (health.get("ok") is True and health.get("db") == "ok"
+                and (expected_release is None or health.get("release") == expected_release))
     require(healthy(), "Current site is not healthy")
     backup_root = root / "backups"
     backup_root.mkdir(exist_ok=True)
@@ -220,22 +232,60 @@ def main():
         run(*compose("run", "--rm", "--no-deps", "api", "node", "scripts/migrate.ts"))
         run(*compose("run", "--rm", "--no-deps", "api", "node", "scripts/seed.ts"))
         run(*compose("up", "-d", "--no-deps", "api", "web"))
+        def upgraded(name):
+            container = inspect(output(*compose("ps", "-q", name)))
+            require(container["State"]["Running"] and container["Image"] == target["Id"]
+                    and container["RestartCount"] == 0, f"Check {name} image and restart count")
+            check_mounts(name, container, expected)
+            return container
+        services = {name: upgraded(name) for name in ("api", "web")}
         for _ in range(60):
             try:
-                if healthy():
+                if healthy(release):
                     break
             except (OSError, ValueError):
                 pass
             time.sleep(1)
         else:
-            raise SystemExit("New site not ready; worker remains stopped")
+            raise SystemExit(f"New site did not report a healthy database and {release}; worker remains stopped")
         with urllib.request.urlopen(url + "/all", timeout=20) as r:
             require(r.status == 200, "List unavailable")
         run(*compose("up", "-d", "--no-deps", "worker"))
-        for name in ("api", "web", "worker"):
-            c = inspect(output(*compose("ps", "-q", name)))
-            require(c["State"]["Running"] and c["Image"] == target["Id"], f"Check {name}")
-        print("UPGRADE_VERIFIED")
+        worker = services["worker"] = upgraded("worker")
+        db = live["db"]
+        started = worker["State"]["StartedAt"]
+        print(f"Checking {release} worker heartbeat and normal scoring (up to 5 minutes)", flush=True)
+        deadline = time.monotonic() + 300
+        while True:
+            status = run("docker", "exec", "-i", db["Id"], "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
+                         "-U", env(db)["POSTGRES_USER"], "-d", env(db)["POSTGRES_DB"],
+                         "-v", "host=" + worker["Config"]["Hostname"], "-v", "started=" + started,
+                         "-v", "release=" + release, "-v", "models=" + env(worker).get("MODEL_CALLS_ENABLED", "false"),
+                         input=status_sql, stdout=subprocess.PIPE, text=True, timeout=20).stdout.strip()
+            if status in ("scored", "idle", "disabled"):
+                break
+            require(status in ("starting", "waiting"), "Unexpected worker verification result")
+            current = inspect(worker["Id"])
+            require(current["State"]["Running"] and current["State"]["StartedAt"] == started
+                    and current["RestartCount"] == 0, "Worker stopped or restarted during verification")
+            if time.monotonic() >= deadline:
+                raise SystemExit("Worker heartbeat not confirmed" if status == "starting"
+                                 else "WORKER_READY\nSCORING_PENDING backlog: no new completed score within 5 minutes")
+            time.sleep(5)
+        require(healthy(release), "Unexpected health or release after worker startup")
+        current_db = inspect(output(*compose("ps", "-q", "db")))
+        require(current_db["Id"] == db["Id"] and current_db["State"]["StartedAt"] == db["State"]["StartedAt"],
+                "Database changed during verification")
+        check_mounts("db", current_db, expected)
+        for name, initial in services.items():
+            current = upgraded(name)
+            require(current["Id"] == initial["Id"] and current["State"]["StartedAt"] == initial["State"]["StartedAt"],
+                    f"{name} restarted or changed during verification")
+        print("WORKER_READY")
+        if status == "scored":
+            print("SCORING_VERIFIED\nUPGRADE_VERIFIED")
+        else:
+            print(f"SCORING_PENDING {status}\nUPGRADE_READY")
     finally:
         staged.unlink(missing_ok=True)
 

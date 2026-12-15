@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { after, before, test } from "node:test";
 import { closeDb, sql } from "@aihot/backend/db";
 import { upsertMaterial } from "@aihot/backend/content/materials";
-import { analyzeArticle, buildMaterial, loadAnalyzeInput, normalizeAnalysis, normalizeStructure, runAnalysis, selectionThreshold, StructureSchema, type AnalyzeInputArticle, UNDERSTAND_FLOOR } from "@aihot/backend/editorial/analyze";
+import { analyzeArticle, buildMaterial, loadAnalyzeInput, normalizeAnalysis, normalizeStructure, runAnalysis, ScoreSchema, selectionThreshold, StructureSchema, type AnalyzeInputArticle, UNDERSTAND_FLOOR } from "@aihot/backend/editorial/analyze";
 import { createSource, updateSource } from "@aihot/backend/admin/sources";
 import { processArticle, queueProcessing } from "@aihot/backend/jobs/content";
 import { isPoolEligible } from "@aihot/backend/publication/rules";
@@ -36,7 +36,7 @@ const T2 = selectionThreshold({ tier: "T2" })!;
 const FLOOR = UNDERSTAND_FLOOR;
 // A pack class whose floor lies between the official and the media threshold: it raises the first, not the second.
 const [CLASS, CLASS_FLOOR] = Object.entries(SELECTION.classes).map(([key, c]) => [key, c.threshold] as const).find(([, t]) => t > T1 && t < T2) ?? [undefined, NaN];
-const scoreAnswers: Record<string, number[]> = {
+const scoreAnswers: Record<string, (number | null)[]> = {
   CLEAR: [T1 + 3, T1 - 1], RESCUE: [FLOOR + 1, FLOOR], LOW: [FLOOR, FLOOR - 1], THIN: [T1, T1], SENSITIVE: [T1, T1], 推文: [FLOOR, FLOOR],
   BARE: [FLOOR - 2, FLOOR - 4], VAGUE: [T1, T1 + 2], WORDY: [T1, T1], REFUSAL: [T1, T1], RENUMBER: [T1, T1], UNMENDED: [T1, T1],
   ECOSYS: [CLASS_FLOOR, CLASS_FLOOR - 1],
@@ -61,7 +61,10 @@ const provider = await stub(async (_hit, req) => {
     await waiting.release.promise;
   }
   if (step === "prefilter") return answer({ label: marker === "OFFTOPIC" || marker === "BARE" ? "BLOCK" : marker === "VAGUE" ? "UNKNOWN" : "PASS", reason: "测试" });
-  if (step === "score") return answer({ attentionScore: scoreAnswers[marker]?.shift() ?? SELECTING_SCORE });
+  if (step === "score") {
+    const scores = scoreAnswers[marker];
+    return answer({ attentionScore: scores?.length ? scores.shift() : SELECTING_SCORE });
+  }
   // Copy with a word a site keeps from readers (added to the pack's list below), and its mended form: whole (WORDY),
   // refused by the provider, with a number changed, or with as many such words as before.
   if (step === "understand" && WORDY.includes(marker)) return answer({ itemType: ITEM_TYPES[0], authorRole: "principal", tags: [], editorialJudgment: `理由里有禁用词 ${marker}`, titleZh: `标题里有禁用词 ${marker}`, summaryZh: `${marker} 的摘要。第二句补充 3 个数字。` });
@@ -109,6 +112,26 @@ const calls = (marker: string) => requests.filter((r) => r.marker === marker).ma
 const row = async (id: string) =>
   (await sql<{ selected: boolean; relevance: string; score: string | null; title_zh: string; reason_zh: string | null; category: string | null; tags: string[]; subjects: string[]; receipt_ids: string[]; output: Record<string, any> }[]>`
     SELECT selected, relevance, score, title_zh, reason_zh, category, tags, subjects, receipt_ids, output FROM analyses WHERE article_id = ${id} ORDER BY id DESC LIMIT 1`)[0]!;
+
+test("a score requires an integer or a decimal integer string, including a real zero", () => {
+  for (const attentionScore of [null, false, true, "", " ", [], [77], {}, -1, 101, 0.5, "1e2"]) {
+    assert.equal(ScoreSchema.safeParse({ attentionScore }).success, false, JSON.stringify(attentionScore));
+  }
+  for (const attentionScore of [0, 100, "24", " 0 "]) {
+    assert.equal(ScoreSchema.parse({ attentionScore }).attentionScore, Number(attentionScore));
+  }
+});
+
+test("an invalid second score cannot select an article and retries only that score", async () => {
+  MARKERS.push("MALFORMED");
+  scoreAnswers.MALFORMED = [T1 + 1, null, T1 - 1];
+  const id = await article("MALFORMED");
+  await assert.rejects(analyzeArticle(id), /unusable output/);
+  assert.equal(await row(id), undefined);
+  const result = await analyzeArticle(id);
+  assert.deepEqual(result?.output?.scores, [T1 + 1, T1 - 1]);
+  assert.equal(calls("MALFORMED").filter(s => s === "score").length, 3);
+});
 
 test("a selected item: prefilter, two scores, the content understanding and the structure", async () => {
   assert.ok(FLOOR >= 4 && FLOOR < T1 && T1 <= 97, "the cases need the understand floor below the T1 threshold, and a few points either side");

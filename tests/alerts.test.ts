@@ -109,9 +109,52 @@ test("many sources failing within the hour is announced while the rest still col
     assert.equal((await fetching(resumed))?.key, "content.fetch", "resumed: the others fetched first prove nothing about these");
     await run(ids.slice(0, 60), "ok", -538);
     assert.equal(await fetching(resumed), undefined, "a source whose next fetch worked no longer counts");
+
+    // Only the enabled sources count. A smaller site can lose a substantial share well below 50.
+    await sql`UPDATE sources SET enabled=false WHERE id IN ${sql(ids.slice(92))}`;
+    await run(ids.slice(0, 15), "failed", -539);
+    assert.equal(await fetching(resumed), undefined);
+    await run(ids.slice(15, 16), "failed", -539);
+    const smaller = await fetching(resumed);
+    assert.equal(smaller?.level, "now");
+    assert.match(smaller!.impact!, /92 个信源.*16 个/);
+    assert.match(smaller!.detail!, /至少 16 个/);
+    await sql`UPDATE sources SET enabled=false WHERE id IN ${sql(ids.slice(5, 92))}`;
+    assert.equal(await fetching(resumed), undefined, "a handful of sources still gets individual follow-up");
   } finally {
     await sql`DELETE FROM sources WHERE id IN ${sql(ids)}`;
     process.env.COLLECT_ENABLED = "false";
+  }
+});
+
+test("overdue work that fails after the discovery window stays open until the last article finishes", async () => {
+  process.env.COLLECT_ENABLED = "true";
+  process.env.MODEL_CALLS_ENABLED = "true";
+  const now = Date.now();
+  const ids = stuckIds.slice(0, 10);
+  const sent = async (at: number) => (await checkAlerts(at)).sent.filter(k => k.startsWith("content.process"));
+  try {
+    // A failure from yesterday predates the incident and must not keep it open.
+    await sql`UPDATE articles SET processing_state='failed', discovered_at=${new Date(now - 40 * 3600_000)} WHERE id=${stuckIds[10]!}`;
+    await sql`UPDATE articles SET processing_state='new', discovered_at=${new Date(now - 4 * 3600_000)} WHERE id IN ${sql(ids)}`;
+    assert.deepEqual(await sent(now), ["content.process"]);
+    await sql`UPDATE articles SET processing_state='failed' WHERE id IN ${sql(ids)}`;
+    assert.deepEqual(await sent(now + 60_000), [], "failure is not recovery");
+    const finding = (await collectFindings(now + 60_000)).find(f => f.key === "content.process");
+    assert.match(finding!.impact!, /10 篇处理失败/);
+    await sql`UPDATE articles SET processing_state='analyzed' WHERE id IN ${sql(ids.slice(1))}`;
+    const later = now + 3 * 86400_000;
+    const previous = { "content.process": { title: finding!.title, since: new Date(now).toISOString() } };
+    assert.ok((await collectFindings(later, previous)).some(f => f.key === "content.process"), "an incident opened before upgrade also stays open");
+    assert.deepEqual(await sent(later), ["content.process"], "the last failed article cannot age out");
+    await sql`UPDATE articles SET processing_state='new' WHERE id=${ids[0]!}`;
+    assert.deepEqual(await sent(later + 60_000), [], "requeueing is not recovery");
+    await sql`UPDATE articles SET processing_state='analyzed' WHERE id=${ids[0]!}`;
+    assert.deepEqual(await sent(later + 120_000), ["content.process:recovered"]);
+  } finally {
+    await sql`UPDATE articles SET processing_state='analyzed' WHERE id IN ${sql(stuckIds)}`;
+    process.env.COLLECT_ENABLED = "false";
+    process.env.MODEL_CALLS_ENABLED = "false";
   }
 });
 

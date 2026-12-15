@@ -32,6 +32,11 @@ const counts = await sql<{ id: string; name: string; articles: number; public: n
   FROM sources s LEFT JOIN articles a ON a.source_id = s.id LEFT JOIN publications p ON p.article_id = a.id
   WHERE s.id = ANY(${found}) GROUP BY s.id, s.name ORDER BY s.id`;
 for (const c of counts) console.log(`${c.id}（${c.name}）：文章 ${c.articles} 篇，其中对外可见 ${c.public} 篇`);
+// Count each issue once, including references in picks, flashes and related items.
+const [impact] = await sql<{ issues: number }[]>`
+  SELECT count(*)::int AS issues FROM reports
+  WHERE jsonb_path_query_array(content, '$.**.itemId') ?| ARRAY(SELECT id FROM articles WHERE source_id = ANY(${found}))`;
+console.log(`影响报告 ${impact!.issues} 期`);
 
 if (!apply) {
   console.log("预览完毕，没有改动。确认后加 --apply 执行。");
@@ -54,7 +59,11 @@ if (!apply) {
     // Other sources' articles this source also found keep their own rows; only its sightings go.
     await tx`DELETE FROM article_discoveries WHERE source_id = ANY(${found})`;
     await tx`DELETE FROM story_signals WHERE source_id = ANY(${found})`;
-    const articles = await tx`DELETE FROM articles WHERE source_id = ANY(${found})`;
+    // Report citations outlive publications. Record every deleted id, even if it was already withdrawn.
+    const articles = await tx`
+      WITH removed AS (DELETE FROM articles WHERE source_id = ANY(${found}) RETURNING id, source_id)
+      INSERT INTO audit_log (actor, action, subject, reason, before)
+      SELECT ${ACTOR}, 'content.purge', 'content:' || id, '信源移出', jsonb_build_object('sourceId', source_id) FROM removed`;
     // A fact left without any supporting report would read as an unsourced claim.
     const orphans = await tx`DELETE FROM facts f WHERE f.id = ANY(${facts.map((f) => f.fact_id)}) 
       AND NOT EXISTS (SELECT 1 FROM fact_articles fa WHERE fa.fact_id = f.id)

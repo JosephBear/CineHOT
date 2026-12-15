@@ -6,6 +6,7 @@ import { parseEnv } from "node:util";
 import { DEPLOYMENT, SITE } from "@aihot/site";
 
 export const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
+export const release = "v" + readFileSync(path.join(REPO_ROOT, "VERSION"), "utf8").trim();
 
 const env = process.env;
 

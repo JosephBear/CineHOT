@@ -177,8 +177,8 @@ async function afterFailure(articleId: string, revision: number, error: unknown)
   if (shutdownSignal.signal.aborted) throw error;
   const message = String(error instanceof Error ? error.message : error).slice(0, 500);
   const kind = failureKind(error);
-  if (kind === "busy" || kind === "budget") {
-    // Not the article's fault: the same request is in flight, or the budget window is full.
+  if (kind === "off" || kind === "busy" || kind === "budget") {
+    // No new request was sent. A pause, in-flight request or full budget leaves the retry count intact.
     const seconds = error instanceof BudgetExceededError ? error.retryAfterSeconds : 60;
     const retryAt = new Date(Date.now() + seconds * 1000);
     await sql`UPDATE articles SET processing_state = 'new', processing_error = ${message}, processing_retry_at = ${retryAt}, processing_queued_at = NULL

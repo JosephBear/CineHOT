@@ -10,7 +10,7 @@
 
 ## 站外探测
 
-`.github/workflows/probe.yml` 每小时从 GitHub 的服务器检查一次线上站点：健康接口打不开，或者超过 6 小时没有收录新文章，这次运行就失败，GitHub 会自动发邮件给仓库所有者。它不在主站上运行，所以主机整个宕机、断网或采集停了，都能发现。
+`.github/workflows/probe.yml` 按小时安排从 GitHub 检查线上站点。健康接口打不开或超过 6 小时没有收录新文章时，工作流报错。实际调度可能延迟，能否收到邮件取决于个人通知设置。排查时核对最近一次执行时间和结果。
 
 - 探测地址在仓库的 Actions 变量 `PROBE_URL` 里（Settings → Secrets and variables → Actions → Variables），没设时用 `https://cinehot.bear.opik.net`。换域名时改这个变量。
 - 失败邮件的收件设置在 GitHub 个人设置 → Notifications → Actions 里，默认只在失败时发。
@@ -44,7 +44,7 @@ Docker 日志：
 docker compose logs --tail=100 api worker web
 ```
 
-停止 worker 时保留最长 210 秒退出时间，让进行中的付费调用收尾。不要把日志、密钥、数据库或 `.data/` 上传到 GitHub。
+停止 worker 时保留最长 515 秒退出时间，让进行中的付费调用收尾。不要把日志、密钥、数据库或 `.data/` 上传到 GitHub。
 
 升级按 [Oracle 部署模板](../../deploy/oracle/README.md) 执行，它会先按实际挂载备份并做恢复验证。`VERSION` 表示项目版本，接口版本独立维护。
 

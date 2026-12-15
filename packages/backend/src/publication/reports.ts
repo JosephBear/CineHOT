@@ -34,14 +34,25 @@ interface Availability {
   storyId: string | null;
 }
 
+// A missing publication may be an older import. Only a recorded purge or withdrawal hides it.
+// Earlier purges recorded content.visibility when withdrawing a public article before deletion.
+function citationAvailable() {
+  return sql`CASE WHEN p.article_id IS NOT NULL THEN ${listedCondition(new Date())}
+    ELSE NOT coalesce((
+      SELECT action = 'content.purge' OR after->>'visibility' = 'withdrawn'
+      FROM audit_log WHERE subject = 'content:' || cited.id AND action IN ('content.purge', 'content.visibility')
+      ORDER BY created_at DESC, id DESC LIMIT 1
+    ), false) END`;
+}
+
 async function availability(ids: string[]): Promise<Map<string, Availability>> {
   const out = new Map<string, Availability>();
   if (ids.length === 0) return out;
-  const rows = await sql<{ id: string; available: boolean; summary: string | null; first_party: boolean; source_id: string; source_name: string | null; icon_url: string | null; story_id: string | null; at: Date | null }[]>`
-    SELECT p.article_id AS id, (${listedCondition(new Date())}) AS available, p.summary, (s.tier = 'T1') AS first_party, p.source_id, s.name AS source_name, s.icon_url,
+  const rows = await sql<{ id: string; available: boolean; summary: string | null; first_party: boolean; source_id: string | null; source_name: string | null; icon_url: string | null; story_id: string | null; at: Date | null }[]>`
+    SELECT cited.id, ${citationAvailable()} AS available, p.summary, coalesce(s.tier = 'T1', false) AS first_party, p.source_id, s.name AS source_name, s.icon_url,
       st.public_id::text AS story_id, coalesce(p.published_at, p.discovered_at) AS at
-    FROM publications p LEFT JOIN sources s ON s.id = p.source_id LEFT JOIN stories st ON st.id = p.story_id
-    WHERE p.article_id IN ${sql(ids)}`;
+    FROM unnest(${ids}::text[]) cited(id) LEFT JOIN publications p ON p.article_id = cited.id
+    LEFT JOIN sources s ON s.id = p.source_id LEFT JOIN stories st ON st.id = p.story_id`;
   for (const r of rows) {
     out.set(r.id, {
       available: r.available,
@@ -57,13 +68,13 @@ async function availability(ids: string[]): Promise<Map<string, Availability>> {
   return out;
 }
 
-/** Ids among `ids` that are no longer public. Ids absent from this database stay cited as published. */
+/** Ids among `ids` that are no longer public, without loading citation metadata. */
 async function unavailableIds(ids: string[]): Promise<Set<string>> {
   const unique = [...new Set(ids.filter(Boolean))];
   if (!unique.length) return new Set();
   const rows = await sql<{ id: string }[]>`
-    SELECT p.article_id AS id FROM publications p
-    WHERE p.article_id = ANY(${unique}::text[]) AND NOT (${listedCondition(new Date())})`;
+    SELECT cited.id FROM unnest(${unique}::text[]) cited(id) LEFT JOIN publications p ON p.article_id = cited.id
+    WHERE NOT ${citationAvailable()}`;
   return new Set(rows.map((r) => r.id));
 }
 
@@ -199,7 +210,7 @@ export async function unavailableHeadlineIds(rows: Array<{ content: Record<strin
 /** Ids among the cited items that are no longer public, from an availability read. */
 const goneIn = (avail: Map<string, Availability>) => new Set([...avail].filter(([, a]) => !a.available).map(([id]) => id));
 
-/** Items absent from this database (older than the imported window) stay cited as they were published. */
+/** Historical entries without a local item id stay cited as published. */
 const stillPublic = (raw: Record<string, any>, avail: Map<string, Availability>) => !raw.itemId || (avail.get(raw.itemId)?.available ?? true);
 
 /** Frozen citation fields, with current source metadata and a public summary only if none was saved. */

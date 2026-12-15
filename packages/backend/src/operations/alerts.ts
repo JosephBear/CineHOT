@@ -49,8 +49,11 @@ const modelsOn = () => process.env.MODEL_CALLS_ENABLED === "true";
 const QUIET_MINUTES = Math.min(Number(process.env.ALERT_QUIET_MINUTES || ALERTS.quietMinutes), 1440);
 const QUIET_FETCHING_MINUTES = Math.min(Math.max(ALERTS.quietWhileFetchingMinutes, QUIET_MINUTES), 1440);
 
+/** Carry unresolved articles into the next round even when a reminder is not due. */
+type CheckedFinding = Finding & { processingIds?: string[] };
+
 /** One check: the problems it finds now. `open` retains ongoing incidents, read once per round. */
-type Check = (now: number, open: AlertState) => Promise<Finding[]>;
+type Check = (now: number, open: AlertState) => Promise<CheckedFinding[]>;
 
 /** Everything checked every round, in the order the findings are listed. */
 const CHECKS: Check[] = [
@@ -76,9 +79,9 @@ const CHECKS: Check[] = [
 ];
 
 /** Everything wrong right now, with its level. */
-export async function collectFindings(now = Date.now(), open?: AlertState): Promise<Finding[]> {
+export async function collectFindings(now = Date.now(), open?: AlertState): Promise<CheckedFinding[]> {
   const announced = open ?? await alertState();
-  const out: Finding[] = [];
+  const out: CheckedFinding[] = [];
   for (const check of CHECKS) out.push(...(await check(now, announced)));
   return out;
 }
@@ -119,10 +122,10 @@ async function contentCollection(now: number, open: AlertState): Promise<Finding
  * however long ago: a failing one waits hours before it is fetched again, and collection may be paused or the
  * worker down meanwhile, so only a fetch that works again is recovery. Production, 30 days to 2026-10-28:
  * the egress proxy dropped on 10-05, 10-17 and 10-26 and 23–37% of the sources were failing at the worst;
- * at no other time more than 11.5%. Fewer than 50 failing sources are each one's own follow-up.
+ * at no other time more than 11.5%. Scale the 50-source floor at 300 sources down for smaller sites,
+ * keeping fewer than ten failures as individual follow-ups.
  */
 const FAILING_SHARE = 0.15;
-const FAILING_SOURCES = 50;
 
 async function sourcesFailing(now: number, open: AlertState): Promise<Finding[]> {
   if (!collecting() && !open["content.fetch"]) return [];
@@ -133,7 +136,9 @@ async function sourcesFailing(now: number, open: AlertState): Promise<Finding[]>
     WHERE s.enabled`;
   const [r] = await sql<{ fetched: number; failing: number }[]>`
     SELECT count(*)::int AS fetched, count(*) FILTER (WHERE status = 'failed')::int AS failing FROM (${latest}) l`;
-  if (!r || r.failing < FAILING_SOURCES || r.failing < r.fetched * FAILING_SHARE) return [];
+  if (!r) return [];
+  const minimum = Math.max(10, Math.min(50, Math.ceil(r.fetched / 6)));
+  if (r.failing < minimum || r.failing < r.fetched * FAILING_SHARE) return [];
   const errors = await sql<{ error: string; n: number; first: Date }[]>`
     SELECT left(coalesce(error, ''), 120) AS error, count(*)::int AS n, min(started_at) AS first FROM (${latest}) l
     WHERE status = 'failed' GROUP BY 1 ORDER BY 2 DESC`;
@@ -144,7 +149,7 @@ async function sourcesFailing(now: number, open: AlertState): Promise<Finding[]>
     impact: `最近抓取过的 ${r.fetched} 个信源里，${r.failing} 个最近一次抓取失败，读者暂时看不到它们的新文章`,
     heals: "服务器连外网的线路恢复后会按排程重新抓取，这段时间的新文章会晚到；线路不恢复就一直进不来",
     action: "转给 AI 检查出网代理和抓取错误",
-    detail: `失败信源占 ${Math.round((r.failing / r.fetched) * 100)}%（门槛 ${FAILING_SHARE * 100}% 且至少 ${FAILING_SOURCES} 个）；常见错误：${errors.slice(0, 3).map((e) => `${e.error || "（无）"} ×${e.n}`).join("；")}`,
+    detail: `失败信源占 ${Math.round((r.failing / r.fetched) * 100)}%（门槛 ${FAILING_SHARE * 100}% 且至少 ${minimum} 个）；常见错误：${errors.slice(0, 3).map((e) => `${e.error || "（无）"} ×${e.n}`).join("；")}`,
     since: new Date(Math.min(...errors.map((e) => e.first.getTime()))),
   }];
 }
@@ -171,21 +176,22 @@ async function selectedGrouping(now: number, open: AlertState): Promise<Finding[
   }];
 }
 
-async function contentProcessing(now: number, open: AlertState): Promise<Finding[]> {
+async function contentProcessing(now: number, open: AlertState): Promise<CheckedFinding[]> {
   if (!watchingProcessing(open)) return [];
-  // An article still new two hours after discovery is overdue, and one failed in the last three hours counts.
-  // While an announced incident is open, the windows stay where its first detection put them: time passing
-  // cannot remove unfinished articles from it. The alert's duration starts at detection, not article age.
+  // Discovery windows admit new work. Once seen, an article stays in the incident while new or failed,
+  // including a late failure or a retry. Widening both windows would also pick up unrelated old failures.
   const incident = open["content.process"];
-  const detectedAt = incident ? Math.min(now, Date.parse(incident.since)) : now;
-  const overdueBefore = now - 2 * 3600_000;
-  const waitingAfter = new Date(detectedAt - 2 * 86400_000);
-  const waitingBefore = new Date(incident ? Math.max(overdueBefore, detectedAt) : overdueBefore);
-  const failedAfter = new Date(detectedAt - 3 * 3600_000);
+  // For an incident opened before IDs were recorded, retain its whole original backlog on the first check.
+  const legacy = incident && !incident.processingIds;
+  const detectedAt = legacy ? Math.min(now, Date.parse(incident.since)) : now;
+  const waitingAfter = new Date(detectedAt - 2 * DAY_MS);
+  const waitingBefore = new Date(legacy ? Math.max(now - 2 * 3600_000, detectedAt) : now - 2 * 3600_000);
+  const failedAfter = legacy ? waitingAfter : new Date(now - 3 * 3600_000);
   const unfinished = sql`(processing_state = 'new' AND discovered_at > ${waitingAfter} AND discovered_at < ${waitingBefore})
-    OR (processing_state = 'failed' AND discovered_at > ${failedAfter})`;
-  const [p] = await sql<{ waiting: number; failed: number; oldest: Date | null }[]>`
-    SELECT count(*) FILTER (WHERE processing_state = 'new')::int AS waiting,
+    OR (processing_state = 'failed' AND discovered_at > ${failedAfter})
+    OR (processing_state IN ('new','failed') AND id = ANY(${sql.array(incident?.processingIds ?? [])}::text[]))`;
+  const [p] = await sql<{ ids: string[]; waiting: number; failed: number; oldest: Date | null }[]>`
+    SELECT array_agg(id) AS ids, count(*) FILTER (WHERE processing_state = 'new')::int AS waiting,
            count(*) FILTER (WHERE processing_state = 'failed')::int AS failed,
            min(discovered_at) FILTER (WHERE processing_state = 'new') AS oldest
     FROM articles WHERE ${unfinished}`;
@@ -196,6 +202,7 @@ async function contentProcessing(now: number, open: AlertState): Promise<Finding
     GROUP BY 1 ORDER BY 2 DESC LIMIT 3`;
   return [{
     key: "content.process",
+    processingIds: p!.ids,
     level: "now",
     title: "新内容卡住了，进不了网站",
     impact: [p!.waiting > 0 && `${p!.waiting} 篇积压文章仍在等待处理`, p!.failed > 0 && `${p!.failed} 篇处理失败的文章仍未补齐`]
@@ -415,6 +422,7 @@ type PrivateNotice = ReturnType<typeof formatAlert> & { id: string; recovery: bo
 interface AlertEntry {
   title: string;
   since: string;
+  processingIds?: string[];
   sentAt?: string;
   agentOnly?: true;
   privateOwner?: true;
@@ -611,6 +619,9 @@ export async function checkAlerts(now = Date.now()) {
     await sendAlert(msg.title, msg.lines);
     state[f.key] = { ...entry, sentAt: new Date(now).toISOString() };
     sent.push(f.key);
+  }
+  for (const f of all) {
+    if (f.processingIds && state[f.key]) state[f.key]!.processingIds = f.processingIds;
   }
   const found = new Set(all.map((f) => f.key));
   const dailies = await settleDailies(state, found, now);

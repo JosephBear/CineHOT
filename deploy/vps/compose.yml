@@ -60,7 +60,6 @@ services:
       SITE_URL: ${SITE_URL:?set SITE_URL in .env}
       WEB_HOST: 0.0.0.0
       WEB_PORT: "3000"
-      AIHOT_RELEASE: ${CINEMAHOT_RELEASE:-}
       TRUST_PROXY: "true"
     command: ["node", "apps/web/server.ts"]
     ports: ["127.0.0.1:3000:3000"]
