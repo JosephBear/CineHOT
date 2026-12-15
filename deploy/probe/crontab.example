@@ -1,0 +1,7 @@
+# Install the first line in the probe account's crontab on an independent host.
+# /srv/cinehot contains deploy/probe/run.ts and packages/backend/src/operations/alert-channel.ts.
+*/5 * * * * /usr/bin/env -i /usr/bin/node --env-file=/etc/cinehot-probe/check.env /srv/cinehot/deploy/probe/run.ts check >>/var/lib/cinehot-probe/check.log 2>&1
+
+# Install ONLY this line on a third host. Give it its own env and SQLite store.
+# Mount the probe's heartbeat directory read-only, or mirror just the file there.
+* * * * * /usr/bin/env -i /usr/bin/node --env-file=/etc/cinehot-probe/watch.env /srv/cinehot/deploy/probe/run.ts watch >>/var/lib/cinehot-probe/watch.log 2>&1

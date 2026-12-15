@@ -32,10 +32,13 @@ export const meta: Route.MetaFunction = () => [{ title: `${SITE.name} 后台` },
 
 export const headers: Route.HeadersFunction = () => ({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "X-Accel-Buffering": "no" });
 
-const nav = (): Array<{ group: string; items: AdminNavEntry[] }> => [
+const nav = (overview: boolean): Array<{ group: string; items: AdminNavEntry[] }> => [
   {
     group: "内容",
     items: [
+      ...(overview ? [{ to: "/admin", label: "运营总览" }] : []),
+      { to: "/admin/review", label: "内容审核" },
+      { to: "/admin/education", label: "教学专题" },
       { to: "/admin/content", label: "内容诊断" },
       { to: "/admin/sources", label: "信源", count: "sources", tone: "bad" },
       { to: "/admin/feedback", label: "反馈", count: "feedback", tone: "accent" },
@@ -45,6 +48,7 @@ const nav = (): Array<{ group: string; items: AdminNavEntry[] }> => [
     group: "系统",
     items: [
       { to: "/admin/runs", label: "运行", count: "runs", tone: "bad" },
+      { to: "/admin/alerts", label: "告警投递" },
       { to: "/admin/models", label: "模型与评测" },
       { to: "/admin/selectbench", label: "SelectBench" },
       { to: "/admin/settings", label: "设置" },
@@ -70,6 +74,7 @@ function NavItem({ to, label, count, counts, countsKey, tone }: AdminNavEntry & 
   return (
     <NavLink
       to={to}
+      end={to === "/admin"}
       className={({ isActive }) =>
         `flex items-center justify-between rounded-control px-3 py-[7px] text-[13.5px] transition-colors ${isActive ? "bg-surface font-medium text-ink shadow-sm ring-1 ring-line" : "text-ink-3 hover:text-ink"}`
       }
@@ -84,7 +89,7 @@ export default function AdminLayout({ loaderData }: Route.ComponentProps) {
   const { me, counts, countsKey } = loaderData;
   const navigation = useNavigation();
   const location = useLocation();
-  const groups = nav();
+  const groups = nav(!!me.overview);
   const flat = groups.flatMap((g) => g.items);
   return (
     <div className="flex min-h-dvh bg-bg">
@@ -125,9 +130,9 @@ export default function AdminLayout({ loaderData }: Route.ComponentProps) {
           </div>
           <nav className="scrollbar-none flex gap-1 overflow-x-auto px-3 py-2">
             {flat.map((i) => {
-              const active = location.pathname === i.to || location.pathname.startsWith(`${i.to}/`);
+              const active = location.pathname === i.to || (i.to !== "/admin" && location.pathname.startsWith(`${i.to}/`));
               return (
-                <NavLink key={i.to} to={i.to} className={`shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-[13px] ${active ? "bg-ink text-bg" : "text-ink-3"}`}>
+                <NavLink key={i.to} to={i.to} end={i.to === "/admin"} className={`shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-[13px] ${active ? "bg-ink text-bg" : "text-ink-3"}`}>
                   {i.label}
                   <NavCount counts={counts} countsKey={countsKey} name={i.count} className="num ml-1 text-[11px] opacity-70" />
                 </NavLink>

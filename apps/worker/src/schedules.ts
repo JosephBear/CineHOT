@@ -14,6 +14,7 @@ import { computeHotRanking, snapshotHeat } from "@aihot/backend/events/hot";
 import { linkRelatedStories } from "@aihot/backend/events/consolidate";
 import { composeDueReports } from "@aihot/backend/reports/compose";
 import { dailyRetention } from "@aihot/backend/operations/retention";
+import { sampleOverviewStorage, overviewEnabled } from "@aihot/backend/operations/overview-storage";
 import { submitIndexNow } from "@aihot/backend/operations/indexnow";
 import { submitBaiduPush } from "@aihot/backend/operations/baidu-push";
 import { checkAlerts, sendDigest } from "@aihot/backend/operations/alerts";
@@ -25,6 +26,7 @@ import { sourceHealthWeekly } from "@aihot/backend/operations/reports";
 const collecting = process.env.COLLECT_ENABLED === "true";
 
 const ENGINE_SCHEDULES: Scheduled[] = [
+  { name: "ops.overview", cron: "7 * * * *", when: overviewEnabled, run: () => sampleOverviewStorage() },
   { name: "content.sweep", cron: "*/5 * * * *", run: sweepUnprocessed },
   // Full-text translations of newly selected items (model calls; off with MODEL_CALLS_ENABLED=false).
   { name: "content.translate", cron: "*/5 * * * *", run: () => translatePending() },

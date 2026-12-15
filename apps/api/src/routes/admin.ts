@@ -1,6 +1,12 @@
 // /api/admin/*: queries are GET, creation POST, edits PATCH, business commands POST.
 // Every route goes through adminHandler (session + CSRF); manual changes are audited in the modules.
 import { readFile } from "node:fs/promises";
+import { z } from "zod";
+import { overviewEnabled, readOverview } from "@aihot/backend/admin/overview";
+import { overviewDays } from "@aihot/contracts/admin-overview";
+import { changeGuide, educationAdmin } from "@aihot/backend/admin/education";
+import { listReviews, recordReview } from "@aihot/backend/admin/review";
+import { readAlertMailHistory, readAlertMailStatus, reconcileAlertDelivery, setAlertMaintenance } from "@aihot/backend/operations/alert-mail";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AdminMe, AdminSourceUpdate } from "@aihot/contracts/admin";
 import { actorOf } from "@aihot/backend/admin/auth";
@@ -36,7 +42,30 @@ function decodeImage(dataUrl: unknown): Buffer {
 
 export function registerAdmin(app: FastifyInstance) {
   // Who is signed in, and the CSRF token the admin pages send with their writes.
-  app.get("/api/admin/me", adminHandler(async (_req, _reply, admin): Promise<AdminMe> => ({ name: admin.name, csrf: admin.csrf, dev: admin.dev })));
+  app.get("/api/admin/me", adminHandler(async (_req, _reply, admin): Promise<AdminMe> => ({ name: admin.name, csrf: admin.csrf, dev: admin.dev, overview: overviewEnabled() })));
+  app.get("/api/admin/overview", adminHandler(async req => {
+    if (!overviewEnabled()) return { enabled: false };
+    return readOverview(overviewDays(q(req).days));
+  }));
+  app.get("/api/admin/education", adminHandler(async req => educationAdmin(q(req).slug, process.env.EDUCATION_ENABLED === "true")));
+  for (const action of ["save", "publish", "withdraw", "restore"]) {
+    app.post(`/api/admin/education/:slug/${action}`, { bodyLimit: 64 * 1024 }, adminHandler(async (req, _reply, admin) =>
+      changeGuide(param(req, "slug"), { ...z.record(z.string(), z.unknown()).parse(req.body), action }, actorOf(admin))));
+  }
+  app.get("/api/admin/review", adminHandler(async () => listReviews()));
+  app.post("/api/admin/review/:id", adminHandler(async (req, _reply, admin) =>
+    recordReview(param(req, "id"), req.body, actorOf(admin))));
+  app.get("/api/admin/alerts/mail", adminHandler(async () => ({
+    status: await readAlertMailStatus(), rows: await readAlertMailHistory(),
+  })));
+  app.post("/api/admin/alerts/maintenance", adminHandler(async (req, _reply, admin) => {
+    const input = z.object({ until: z.iso.datetime().nullable(), reason: z.enum(["upgrade", "backup", "repair", "cancel"]) }).strict().parse(req.body);
+    return setAlertMaintenance(input.until, input.reason, actorOf(admin));
+  }));
+  app.post("/api/admin/alerts/reconcile", adminHandler(async (req, _reply, admin) => {
+    const input = z.object({ id: z.uuid(), result: z.enum(["sent", "failed"]), reason: z.literal("provider_checked") }).strict().parse(req.body);
+    return reconcileAlertDelivery(input.id, input.result, input.reason, actorOf(admin));
+  }));
 
   // Sources
   app.get("/api/admin/sources", adminHandler(async (req) => {

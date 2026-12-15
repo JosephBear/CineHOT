@@ -159,7 +159,7 @@ export function cosine32(a: Float32Array, b: Float32Array): number {
 }
 
 /** The lexical fallback's bar: shared bigrams are not on the cosine scale, so it has its own. */
-const LEXICAL_MIN = 0.25;
+export const LEXICAL_MIN = 0.25;
 
 /** Both identity candidates and reading context use the same stored vectors (or the lexical fallback). */
 async function similarReports(queryId: string, queryText: string, pool: Array<{ article_id: string; revision?: number }>, minScore: number,

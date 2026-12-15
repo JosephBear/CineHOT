@@ -36,7 +36,7 @@ export async function loader({ request }: Route.LoaderArgs) {
   );
   // Past the last page of what there is: the last page, with the same search and filters.
   if (data.total > 0 && data.page > data.pageCount) throw redirect(pageHref(url.searchParams, data.pageCount));
-  return cachedPage(60, { data });
+  return cachedPage(60, { data, education: process.env.EDUCATION_ENABLED === "true" });
 }
 
 export function meta({ loaderData }: Route.MetaArgs) {
@@ -70,7 +70,7 @@ function pageHref(params: URLSearchParams, page: number) {
 }
 
 export default function AllPage() {
-  const { data } = useLoaderData<typeof loader>();
+  const { data, education } = useLoaderData<typeof loader>();
   const [params] = useSearchParams();
   const navigation = useNavigation();
   const f = data.filters;
@@ -122,6 +122,11 @@ export default function AllPage() {
         </div>
       </div>
 
+      {education && category === "edu" && (
+        <Link to={listPath("/education", { q: f.q?.slice(0, 120) })} className="mb-3 inline-flex items-center py-2 text-[14px] font-medium text-accent hover:underline">
+          影像教育资料库 · 按方向查找课程与教学专题 →
+        </Link>
+      )}
       {f.q && (
         <div className="mb-3 mt-1 flex flex-wrap items-center justify-between gap-2 lg:mt-0">
           <PillTabs

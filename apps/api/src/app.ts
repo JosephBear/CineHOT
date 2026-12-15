@@ -8,6 +8,7 @@ import { sql } from "@aihot/backend/db";
 import { logError } from "@aihot/backend/lib/log-error";
 import { serverModules } from "@aihot/backend/modules";
 import { registerSite } from "./routes/site.ts";
+import { registerEducation } from "./routes/education.ts";
 import { registerOg } from "./routes/og.ts";
 import { registerAdminAuth } from "./routes/admin-auth.ts";
 import { registerAdmin } from "./routes/admin.ts";
@@ -92,6 +93,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   });
 
   registerSite(app);
+  registerEducation(app);
   registerOg(app);
   registerAdminAuth(app);
   // Admin pages and sign-in are site-dependent; preview identity is available on every site.
