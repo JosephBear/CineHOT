@@ -30,4 +30,5 @@ python3 deploy/oracle/upgrade.py --api "$RUNNING_API_CONTAINER" --image "$RELEAS
 
 - `SCORING_VERIFIED` 和 `UPGRADE_VERIFIED` 表示当前文章版本已写入评分，并关联了启动后成功的真实评分调用。
 - `UPGRADE_READY` 和 `SCORING_PENDING idle` 表示服务已就绪，当前没有待处理文章。`disabled` 表示模型调用开关关闭。
+- `idle_with_failures` 表示只有启动前入库的终态失败文章，调度器不会自动重试。请单独复核。启动后入库且处理失败的文章仍会触发等待。
 - 缺少新心跳、容器重启，或有积压但观察期内尚无新评分时，脚本以非零状态退出。保留运行现场，先检查心跳、模型回执和积压原因。

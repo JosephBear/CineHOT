@@ -262,7 +262,7 @@ def main():
                          "-v", "host=" + worker["Config"]["Hostname"], "-v", "started=" + started,
                          "-v", "release=" + release, "-v", "models=" + env(worker).get("MODEL_CALLS_ENABLED", "false"),
                          input=status_sql, stdout=subprocess.PIPE, text=True, timeout=20).stdout.strip()
-            if status in ("scored", "idle", "disabled"):
+            if status in ("scored", "idle", "idle_with_failures", "disabled"):
                 break
             require(status in ("starting", "waiting"), "Unexpected worker verification result")
             current = inspect(worker["Id"])

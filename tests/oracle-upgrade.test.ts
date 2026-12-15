@@ -25,7 +25,7 @@ test("Oracle acceptance requires this worker's heartbeat and a newly committed l
   const check = readFileSync(new URL("../deploy/oracle/worker-status.sql", import.meta.url), "utf8");
   const steps = [
     `CREATE TEMP TABLE settings AS SELECT key,value,updated_at FROM public.settings WITH NO DATA;
-     CREATE TEMP TABLE articles AS SELECT id,revision,processing_state FROM public.articles WITH NO DATA;
+     CREATE TEMP TABLE articles AS SELECT id,revision,processing_state,created_at FROM public.articles WITH NO DATA;
      CREATE TEMP TABLE analyses AS SELECT article_id,input_revision,origin,score,receipt_ids,created_at FROM public.analyses WITH NO DATA;
      CREATE TEMP TABLE receipts AS SELECT id,purpose,status FROM public.receipts WITH NO DATA;
      CREATE TEMP TABLE receipt_attempts AS SELECT receipt_id,origin,status,started_at FROM public.receipt_attempts WITH NO DATA;`,
@@ -35,7 +35,9 @@ test("Oracle acceptance requires this worker's heartbeat and a newly committed l
     `UPDATE settings SET value=value || '{"host":"worker"}', updated_at=now()-interval '3 minutes';`,
     `UPDATE settings SET updated_at=now(), value=value || '{"release":"old"}';`,
     `UPDATE settings SET value=value || '{"release":"v1"}';`,
-    "INSERT INTO articles VALUES ('a',1,'new');",
+    "INSERT INTO articles VALUES ('old',1,'failed',now()-interval '35 days');",
+    "UPDATE articles SET created_at=now() WHERE id='old';",
+    "DELETE FROM articles; INSERT INTO articles VALUES ('a',1,'new',now());",
     `INSERT INTO analyses VALUES ('a',1,'model',0,ARRAY[1],now());
      INSERT INTO receipts VALUES (1,'prefilter_article','completed');
      INSERT INTO receipt_attempts VALUES (1,'live','received',now());`,
@@ -55,5 +57,6 @@ test("Oracle acceptance requires this worker's heartbeat and a newly committed l
   assert.equal(result.status, 0, result.stderr || result.error?.message || "psql failed");
   const rows = result.stdout.trim().split("\n");
   assert.deepEqual(rows, ["starting", "starting", "starting", "starting", "starting", "idle",
+    "idle_with_failures", "waiting",
     "waiting", "waiting", "waiting", "waiting", "waiting", "waiting", "waiting", "scored", "disabled"]);
 });

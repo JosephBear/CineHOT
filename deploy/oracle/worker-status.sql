@@ -18,6 +18,9 @@ SELECT CASE
           AND t.origin = 'live' AND t.status = 'received' AND t.started_at >= :'started'::timestamptz
       )
   ) THEN 'scored'
-  WHEN EXISTS (SELECT 1 FROM articles WHERE processing_state IN ('new','failed')) THEN 'waiting'
+  WHEN EXISTS (SELECT 1 FROM articles WHERE processing_state = 'new'
+    OR (processing_state = 'failed' AND created_at >= :'started'::timestamptz)) THEN 'waiting'
+  -- A terminal failure from before the upgrade cannot be retried by the sweep.
+  WHEN EXISTS (SELECT 1 FROM articles WHERE processing_state = 'failed') THEN 'idle_with_failures'
   ELSE 'idle'
 END;
