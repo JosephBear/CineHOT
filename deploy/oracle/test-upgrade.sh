@@ -73,7 +73,25 @@ if "$historical"; then
     old_migrations=$(sql cinemahot 'select count(*) from schema_migrations')
     test "$old_migrations" -eq 65
 fi
-python3 "$repo/deploy/oracle/upgrade.py" --api "$api" --image "$image"
+# Both declared and live storage must match before downtime, including the access mode.
+upgrade() { python3 "$repo/deploy/oracle/upgrade.py" --api "$api" --image "$image"; }
+cp compose.yml original.yml
+cp compose.override.yml original.override.yml
+for edit in 's|volumes: .*:/data".*|volumes: !reset []|' 's|:/data"|:/data:ro"|g' '/:\/var\/lib\/postgresql\/data"/d'; do
+    sed "$edit" original.yml > compose.yml
+    sed "$edit" original.override.yml > compose.override.yml
+    if upgrade > drift.log 2>&1; then exit 1; fi
+    grep -q 'mount drift' drift.log
+    test ! -e backups
+    test "$(dc ps -q api)" = "$api"
+done
+cp original.yml compose.yml
+cp original.override.yml compose.override.yml
+upgrade | tee upgrade.log
+grep -Fxq 'WORKER_READY' upgrade.log
+grep -Fxq 'SCORING_PENDING disabled' upgrade.log
+grep -Fxq 'UPGRADE_READY' upgrade.log
+if grep -Fxq 'UPGRADE_VERIFIED' upgrade.log; then exit 1; fi
 backup=$(dirname "$(find backups -name RESTORE_VERIFIED -print -quit)")
 (cd "$backup" && sha256sum -c SHA256SUMS)
 test "$(tar -xOf "$backup/data.tar" './nested/article asset')" = 'restore fixture'
@@ -81,9 +99,12 @@ test "$(tar -xOf "$backup/data.tar" './nested/article asset')" = 'restore fixtur
 dc exec -T db createdb -U cinemahot independent_restore
 dc exec -T db pg_restore --single-transaction --exit-on-error -U cinemahot -d independent_restore < "$backup/database.dump"
 test "$(dc exec -T db psql -U cinemahot -d independent_restore -XAtc 'select value from recovery_fixture')" = 'database fixture'
-curl -fsS http://127.0.0.1:18301/api/health | jq -e '.ok and .db == "ok"'
+curl -fsS http://127.0.0.1:18301/api/health | jq -e --arg v "v$(cat "$repo/VERSION")" '.ok and .db == "ok" and .release == $v'
 curl -fsS http://127.0.0.1:18301/all -o list.html
 grep -qi '<html' list.html
+for service in api worker; do
+    test "$(dc exec -T "$service" cat '/data/nested/article asset')" = 'restore fixture'
+done
 
 if "$historical"; then
     new_migrations=$(sql cinemahot 'select count(*) from schema_migrations')
@@ -93,7 +114,6 @@ if "$historical"; then
         test "$(sql "$db" "select p.title from publications p join articles a on a.id=p.article_id where a.identity_key='legacy-key' and p.visibility='public'")" = 'Legacy fixture'
     done
     test "$(dc exec -T api cat /app/VERSION)" = "$(cat "$repo/VERSION")"
-    test "$(dc exec -T api cat '/data/nested/article asset')" = 'restore fixture'
     # Boot the old stack on separately restored storage and query through its own web service.
     recovered="$testdir/recovered"
     mkdir -p "$recovered/data"

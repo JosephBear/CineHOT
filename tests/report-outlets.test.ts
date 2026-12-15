@@ -6,6 +6,7 @@
 // it, or calls it the lead of an issue whose page leads with another.
 import { tag } from './setup.ts';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { after, before, test } from 'node:test';
 import { closeDb, sql } from '@aihot/backend/db';
 import { upsertMaterial } from '@aihot/backend/content/materials';
@@ -28,8 +29,8 @@ before(async () => {
 });
 after(async () => { await app.close(); await stopBoss(); await closeDb(); });
 
-async function citation(title: string) {
-  const { articleId } = await upsertMaterial({ sourceId: source, url: `https://example.com/${T}/${++sequence}`, title,
+async function citation(title: string, sourceId = source) {
+  const { articleId } = await upsertMaterial({ sourceId, url: `https://example.com/${T}/${++sequence}`, title,
     bodyText: 'Licensed report fixture', bodyHtml: '<p>Licensed report fixture</p>', bodyStatus: 'ok', via: 'fetch', publishedAt: generatedAt });
   await sql`UPDATE articles SET grouping_status = 'complete' WHERE id = ${articleId}`;
   await sql`INSERT INTO analyses (article_id, input_revision, origin, relevance, category, title_zh, summary_zh, score, selected)
@@ -287,4 +288,43 @@ test('an article page names the first daily whose page lists it, not one that on
   await sql`UPDATE publications SET eligible = false WHERE article_id = ${parent.itemId}`;
   assert.equal((await loadReport('daily', first))!.sections[0]!.items[0]!.related, undefined);
   assert.deepEqual(await dailyOf(developments[0]!.itemId), { key: later, lead: true }, 'that issue leads with its only entry');
+});
+
+test('purging a source keeps withdrawn citations out of reports while historical imports remain visible', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 2 * 86_400_000 });
+  const retired = `retired-${T}`;
+  await sql`INSERT INTO sources (id, name, kind, tier, participation_mode, next_fetch_at)
+    VALUES (${retired}, 'Retired source', 'rss', 'T1', 'editorial', '2100-01-01')`;
+  const lead = await citation('Purged lead', retired);
+  const withdrawn = await citation('Previously withdrawn', retired);
+  await sql`UPDATE publications SET visibility = 'withdrawn' WHERE article_id = ${withdrawn.itemId}`;
+  const legacy = { itemId: `purged-${T}`, title: 'Legacy purge' };
+  await sql`INSERT INTO audit_log (actor, action, subject, after)
+    VALUES ('purge-sources', 'content.visibility', ${`content:${legacy.itemId}`}, '{"visibility":"withdrawn"}')`;
+  const imported = { itemId: `imported-${T}`, title: 'Imported lead', summary: 'Imported summary' };
+  const day = '2099-02-01';
+  await issue('daily', day, { leadItemId: lead.itemId, lead: { title: lead.title, leadParagraph: lead.summary },
+    sections: [{ label: 'News', items: [lead, legacy, { ...imported, related: [withdrawn] }] }],
+    picks: [withdrawn], highlights: [withdrawn.itemId], flashes: [withdrawn] });
+  await issue('weekly', '2099-W05', { leadItemId: withdrawn.itemId, overview: withdrawn.title,
+    themes: [{ heading: 'News', storyRefs: [withdrawn, imported] }] });
+  await issue('monthly', '2099-02', { leadItemId: lead.itemId, themes: [{ heading: 'News', storyRefs: [lead, imported] }] });
+  const purge = (...args: string[]) => execFileSync(process.execPath, ['scripts/purge-sources.ts', '--ids', retired, ...args], { encoding: 'utf8' });
+  const preview = purge();
+  assert.equal((await v1Daily(day))!.report.lead?.title, lead.title);
+  purge('--apply');
+  assert.equal((await sql`SELECT id FROM articles WHERE source_id = ${retired}`).length, 0);
+  const { site, v1, index, feed, agent } = await dailyOutlets(day);
+  assert.deepEqual(site!.sections[0]!.items.map((i) => i.available), [false, false, true]);
+  assert.equal(site!.sections[0]!.items[0]!.sourceUrl, '');
+  assert.equal(site!.highlights[0]!.available, false);
+  assert.equal(site!.flashes[0]!.available, false);
+  for (const title of [site!.lead?.title, v1.lead?.title, index.leadTitle, feed.headline]) assert.equal(title, imported.title);
+  assert.doesNotMatch(JSON.stringify({ v1, feed, agent }), /Purged lead|Previously withdrawn|Legacy purge/);
+  for (const [kind, key] of [['weekly', '2099-W05'], ['monthly', '2099-02']] as const) {
+    const report = (await v1Period(kind, key))!.report;
+    assert.equal(report.headline, imported.title);
+    assert.doesNotMatch(JSON.stringify(report), /Purged lead|Previously withdrawn/);
+  }
+  assert.match(preview, /影响报告 3 期/);
 });

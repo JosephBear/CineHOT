@@ -4,6 +4,7 @@ import { analysisStep, SELECTING_SCORE } from "./analysis-steps.ts";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { after, afterEach, before, test } from "node:test";
+import { config } from "@aihot/backend/config";
 import { closeDb, sql } from "@aihot/backend/db";
 import { groupArticle } from "@aihot/backend/events/group";
 import { upsertMaterial } from "@aihot/backend/content/materials";
@@ -162,7 +163,34 @@ test("an already released receipt wakes its failed grouping job once, with the o
   assert.equal((await boss.getJobById(QUEUES.group, jobId!))!.state, "failed", "the old release cannot create an endless retry loop");
 });
 
+test("a long model pause preserves earlier retries and the sweep resumes the article when enabled", async () => {
+  const boss = await getBoss();
+  const id = await article("paused");
+  await sql`UPDATE articles SET processing_attempts=2, processing_queued_at=now(), created_at=now()-interval '10 minutes' WHERE id=${id}`;
+  const hits = provider.hits();
+  config.modelCallsEnabled = false;
+  try {
+    for (let i = 0; i < 9; i++) await processArticle(id);
+    const [a] = await sql`SELECT processing_state, processing_attempts, processing_retry_at, processing_queued_at FROM articles WHERE id=${id}`;
+    assert.equal(a!.processing_state, "new");
+    assert.equal(a!.processing_attempts, 2);
+    assert.ok(a!.processing_retry_at > new Date());
+    assert.equal(a!.processing_queued_at, null);
+    assert.equal(provider.hits(), hits);
+  } finally {
+    config.modelCallsEnabled = true;
+  }
+  await sql`UPDATE articles SET processing_retry_at=now()-interval '1 minute' WHERE id=${id}`;
+  await sweepUnprocessed();
+  await queuedMinuteAgo();
+  const [job] = await boss.fetch(QUEUES.analyze);
+  assert.deepEqual(job?.data, { articleId: id });
+  assert.equal((await processArticle(id)).state, "block");
+  await boss.complete(QUEUES.analyze, job!.id);
+});
+
 test("a temporary provider failure resumes the manual evaluation instead of reinstalling the old verdict", async () => {
+  calls.length = 0;
   const id = await article("retry");
   assert.equal((await processArticle(id)).state, "block");
   original = false;

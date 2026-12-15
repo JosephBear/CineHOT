@@ -92,6 +92,11 @@ test("a thin issue fills its highlights with the window's best reports it left o
   await fact([followUp], covered);
   const outside = await report("窗口之前的", hoursBefore(day, 25), 90, false);
   const signal = await report("热度信源的", hoursBefore(day, 3), 90, false, SIGNAL);
+  // A score can be public before the grouping decision releases a candidate.
+  for (const status of ["pending", "failed"]) {
+    const id = await report(`分组未完成 ${status}`, hoursBefore(day, 2), 99, false);
+    await sql`UPDATE articles SET grouping_status = ${status} WHERE id = ${id}`;
+  }
   const nextIssues = await report("到截稿时刻才发布的精选", hoursBefore(day, 1), 95, true, OTHER, hoursBefore(day, 0));
   await fact([nextIssues]);
 

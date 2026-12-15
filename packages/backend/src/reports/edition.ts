@@ -227,6 +227,7 @@ export async function dailyPicks(date: string, start: Date, end: Date, issue: Ed
   const rows = await sql<ReportRow[]>`
     SELECT ${REPORT_FIELDS}
     FROM publications p JOIN sources s ON s.id = p.source_id
+    JOIN articles a ON a.id = p.article_id AND a.grouping_status = 'complete'
     LEFT JOIN facts f ON f.id = p.fact_id AND ${ownFactEvidenceCondition()}
     LEFT JOIN stories st ON st.id = f.story_id
     WHERE ${listedCondition(end)} AND NOT p.selected AND s.participation_mode = 'editorial' AND NOT p.backfill

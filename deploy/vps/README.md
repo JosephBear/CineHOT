@@ -17,7 +17,6 @@
 | 变量 | 说明 |
 |---|---|
 | `CINEMAHOT_IMAGE` | 本次构建的镜像名，例如 `cinemahot-app:v0.2.2` |
-| `CINEMAHOT_RELEASE` | 网页显示的版本，例如 `0.2.2` |
 | `POSTGRES_PASSWORD` | 数据库密码（沿用现有值） |
 | `SITE_URL` | 读者访问的地址 |
 | `SESSION_SECRET`、`IMG_PROXY_SIGN_SECRET`、`ADMIN_PASSWORD` | 沿用现有值 |

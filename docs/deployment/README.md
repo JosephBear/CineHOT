@@ -19,7 +19,7 @@
 ```sh
 git clone https://github.com/JosephBear/CineHOT.git
 cd CineHOT
-git checkout v0.3.5
+git checkout v0.3.6
 node scripts/init-env.ts
 ```
 
