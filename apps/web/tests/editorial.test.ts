@@ -9,7 +9,7 @@ test("private review hides hints, permits an independent choice of primary repor
     originalAvailable:true,source:"摄影观察",reasons:["核对样机"],url:"https://example.org/camera",decision:null,reason:null};
   const rows=[
     {...sample,id:"news",title:"电影摄影机外录与宽容度测试",action:"combine",version:"a".repeat(64),related:{id:"main",title:"摄影机发布",kind:"repeat"}},
-    {...sample,id:"main",title:"摄影机发布",version:"b".repeat(64)},
+    {...sample,id:"main",title:"摄影机发布",url:"https://news.google.com/rss/articles/privateGroup",originalAvailable:false,version:"b".repeat(64)},
     {...sample,id:"other",title:"另一份测试记录",version:"c".repeat(64)},
   ];
   let write: Record<string,unknown> | undefined;
@@ -56,6 +56,8 @@ test("private review hides hints, permits an independent choice of primary repor
     const text=await new Response(await (await download).createReadStream() as unknown as BodyInit).text();
     const batch=JSON.parse(text);
     assert.equal(batch.snapshot.length,3);
+    assert.equal(batch.snapshot.find((r:{id:string})=>r.id==="main").indexOnly,true);
+    assert.doesNotMatch(text,/news\.google\.com|privateGroup/);
     assert.deepEqual(batch.labels,[{id:"news",decision:"combine",reason:"duplicate",event:"other",primaryId:"other",split:"provisional"}]);
     assert.doesNotMatch(text,/fixture-review-token|核对样机|originalAvailable|example\.org/);
     await page.getByLabel("审核队列").selectOption("pending");

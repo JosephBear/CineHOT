@@ -13,6 +13,7 @@ const record = z.object({
   source:z.union([z.string(),z.object({name:z.string()}).transform(s=>s.name)]), firstParty:z.boolean().default(false),
   selected:z.boolean(), publishedAt:date.nullish(),discoveredAt:date.nullish(),timeline:date.optional(),
   independent:z.boolean().optional(), composite:z.boolean().optional(),factId:z.string().nullish(),exactUrl:z.string().optional(),
+  indexOnly:z.boolean().optional(), originalAvailable:z.boolean().optional(),
 }).transform(x=>({...x,timeline:date.parse(x.timeline??x.discoveredAt??x.publishedAt)}));
 const annotation=z.object({
   id:z.string().trim().min(1), event:z.string().trim().min(1).optional(), primaryId:z.string().trim().min(1).optional(),

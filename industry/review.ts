@@ -1,12 +1,14 @@
 // Editorial screening for a private comparison. Neither the production threshold nor seats are changed.
 import { isNewsIndexLink } from "./news-index.ts";
-export const REVIEW_VERSION = "cinehot-review-4";
+export const REVIEW_VERSION = "cinehot-review-5";
 export const DECISIONS = ["read", "brief", "verify", "combine", "normal"] as const;
 export type Recommendation = typeof DECISIONS[number];
 export type EditorialItem = {
   id: string; title: string; summary: string | null; category: string | null; source: string;
   firstParty: boolean; timeline: string; selected: boolean; independent?: boolean;
-  factId?: string | null; exactUrl?: string; composite?: boolean;
+  factId?: string | null; exactUrl?: string; composite?: boolean; originalAvailable?: boolean;
+  /** Private exports replace every link with a local group number. */
+  indexOnly?: boolean;
 };
 export type Comparison = { kind: "repeat" | "progress" | "roundup" | "different"; reason: string };
 export type Suggestion = { id: string; action: Recommendation; reasons: string[];
@@ -30,7 +32,7 @@ function hasMethod(title: string) {
 export function reviewArticle(item: EditorialItem): Suggestion {
   const title = clean(item.title), summary = clean(item.summary ?? ""), text = title + " " + summary;
   const reasons: string[] = [];
-  if (item.exactUrl && isNewsIndexLink(item.exactUrl)) reasons.push("仅有新闻索引链接，需核对出版方原文");
+  if (item.indexOnly || (!item.originalAvailable && item.exactUrl && isNewsIndexLink(item.exactUrl))) reasons.push("仅有新闻索引链接，需核对出版方原文");
   if (!title || summary.length < 18 || /(?:点击|扫码)查看全文|订阅后阅读|access denied|^sign in\b/i.test(summary)) reasons.push("缺少足够的摘要或可读证据");
   if (item.category === "ai" && !screen.test(text)) reasons.push("未找到与影视制作的明确联系");
   if (hype.test(text)) reasons.push(item.firstParty ? "厂商效果主张需独立核对" : "最高级或首创表述需核实");

@@ -122,6 +122,35 @@ test("a score requires an integer or a decimal integer string, including a real 
   }
 });
 
+test("index-only material cannot turn a high score into auto-selection or manufacture a summary", async () => {
+  for (const [marker, confirmed] of [["INDEXED", false], ["CHECKED", true]] as const) {
+    MARKERS.push(marker);
+    scoreAnswers[marker] = [T1 + 5, T1 + 5];
+    const id = await article(marker, {
+      url: `https://news.google.com/rss/articles/${marker}${T}`,
+      bodyText: confirmed ? marker + LONG : null, bodyStatus: confirmed ? "ok" : "unconfirmed",
+      excerpt: marker + " lens release",
+    });
+    const res = await analyzeArticle(id);
+    const saved = await row(id);
+    assert.equal(res?.output?.relevance, "pass");
+    assert.equal(res?.output?.score, T1 + 5);
+    assert.equal(saved.selected, confirmed);
+    assert.equal(res?.output?.selected, confirmed);
+    if (confirmed) {
+      assert.match(res!.output!.summaryZh, /理解摘要/);
+      assert.equal(saved.output.indexOnly, undefined);
+    } else {
+      assert.equal(saved.output.indexOnly, true);
+      assert.equal(saved.output.fact, null);
+      assert.equal(saved.reason_zh, null);
+      const [copy] = await sql`SELECT summary_zh FROM analyses WHERE article_id=${id}`;
+      assert.equal(copy!.summary_zh, "仅据新闻索引标题收录，尚未核实原文内容。");
+      assert.equal(res?.output?.summaryZh, copy!.summary_zh);
+    }
+  }
+});
+
 test("an invalid second score cannot select an article and retries only that score", async () => {
   MARKERS.push("MALFORMED");
   scoreAnswers.MALFORMED = [T1 + 1, null, T1 - 1];

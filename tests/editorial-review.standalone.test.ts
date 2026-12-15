@@ -10,6 +10,7 @@ const entry = (title: string, extra: Partial<EditorialItem> = {}): EditorialItem
 test("a news index alone cannot justify a reading recommendation or a duplicate merge", () => {
   const item = entry("镜头上手实测", {exactUrl:"https://news.google.com/rss/articles/test",summary:"对比镜头实拍的场景及现场拍摄条件，提供逐帧拆解。"});
   assert.equal(reviewArticle(item).action, "verify");
+  assert.equal(reviewArticle({...item,originalAvailable:true}).action, "read");
   assert.equal(reviewArticle({...item,exactUrl:"https://studio.example/news/test"}).action, "read");
 });
 

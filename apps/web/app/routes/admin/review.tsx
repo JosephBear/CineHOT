@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router";
+import { isNewsIndexLink } from "@aihot/industry/news-index";
 import { REVIEW_ACTION, REVIEW_REASON, REASONS, type ReviewAction, type ReviewRow, type ReviewQueue } from "@aihot/contracts/review";
 import { adminGet } from "../../lib/admin.server";
 import { useAdminAction } from "../../features/admin/action";
@@ -14,8 +15,10 @@ export const meta: Route.MetaFunction = () => [{ title: "内容审核 · CineHOT
 
 function downloadReview(rows: ReviewRow[], ruleVersion: string, generatedAt: string) {
   const urlGroups = new Map(rows.map((item,index)=>[item.url,String(index)]));
-  const snapshot = rows.map(({ id, title, summary, source, timeline, selected, category, firstParty, independent, composite, factId, url }) =>
-    ({ id, title, summary, source, timeline, selected, category, firstParty, independent, composite, factId, exactUrl: url ? urlGroups.get(url) : undefined }));
+  const snapshot = rows.map(({ id, title, summary, source, timeline, selected, category, firstParty, independent, composite, factId, url, originalAvailable }) =>
+    ({ id, title, summary, source, timeline, selected, category, firstParty, independent, composite, factId,
+      ...(url && !originalAvailable && isNewsIndexLink(url) ? { indexOnly: true } : {}),
+      exactUrl: url ? urlGroups.get(url) : undefined }));
   const labels = rows.filter(r => r.decision).map(({id,decision,reason,primaryId}) => ({
     id, decision, reason, split:"provisional", event:primaryId ?? id, primaryId:primaryId ?? undefined,
   }));

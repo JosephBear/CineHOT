@@ -2,6 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { replaySelection, replayRelations, benchmarkCases } from "../scripts/replay-review.ts";
 
+test("anonymized exports preserve the need to verify news indexes",()=>{
+  const entry={...example,id:"index",exactUrl:"2",title:"摄影机实测",summary:"团队逐项对比两台摄影机在同一布光条件下的实拍表现。"};
+  assert.deepEqual(replaySelection([{...entry,indexOnly:true}],[]).pending,["index"]);
+  assert.deepEqual(replaySelection([entry],[]).pending,[]);
+});
+
 test("a proposed merger retains a selected representative and counts only actual extra cards",()=>{
   const source={...example,id:"a",firstParty:true,title:"Sony FX3 Camera Kit 现已上市"};
   const article={...example,id:"b",title:"索尼发布 FX3 新套装",selected:true};
