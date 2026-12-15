@@ -8,7 +8,7 @@ import { proxiedImage, proxiedImageSet } from "../media/imgproxy.ts";
 import { isoWeekRange, monthRange } from "@aihot/contracts/time";
 import { dailyUrl, itemUrl, periodUrl } from "./links.ts";
 import { publicSourceName } from "./rules.ts";
-import { listedCondition } from "./scope.ts";
+import { listedCondition, releasedCondition } from "./scope.ts";
 import { mentionsIn } from "./mentions.ts";
 
 export type { ReportKind };
@@ -24,11 +24,13 @@ interface ReportRow {
 
 interface Availability {
   available: boolean;
+  unreleased: boolean;
   /** The article's public summary, for issues saved before summaries were frozen into them. */
   summary: string | null;
   firstParty: boolean;
   sourceId: string | null;
   sourceName: string | null;
+  sourceUrl: string | null;
   sourceIcon: string | null;
   publishedAt: Date | null;
   storyId: string | null;
@@ -36,8 +38,8 @@ interface Availability {
 
 // A missing publication may be an older import. Only a recorded purge or withdrawal hides it.
 // Earlier purges recorded content.visibility when withdrawing a public article before deletion.
-function citationAvailable() {
-  return sql`CASE WHEN p.article_id IS NOT NULL THEN ${listedCondition(new Date())}
+function citationAvailable(now = new Date()) {
+  return sql`CASE WHEN p.article_id IS NOT NULL THEN ${listedCondition(now)}
     ELSE NOT coalesce((
       SELECT action = 'content.purge' OR after->>'visibility' = 'withdrawn'
       FROM audit_log WHERE subject = 'content:' || cited.id AND action IN ('content.purge', 'content.visibility')
@@ -48,18 +50,22 @@ function citationAvailable() {
 async function availability(ids: string[]): Promise<Map<string, Availability>> {
   const out = new Map<string, Availability>();
   if (ids.length === 0) return out;
-  const rows = await sql<{ id: string; available: boolean; summary: string | null; first_party: boolean; source_id: string | null; source_name: string | null; icon_url: string | null; story_id: string | null; at: Date | null }[]>`
-    SELECT cited.id, ${citationAvailable()} AS available, p.summary, coalesce(s.tier = 'T1', false) AS first_party, p.source_id, s.name AS source_name, s.icon_url,
+  const now = new Date();
+  const rows = await sql<{ id: string; available: boolean; unreleased: boolean; summary: string | null; first_party: boolean; source_id: string | null; source_name: string | null; url: string | null; icon_url: string | null; story_id: string | null; at: Date | null }[]>`
+    SELECT cited.id, ${citationAvailable(now)} AS available, (p.article_id IS NOT NULL AND ${releasedCondition(now)} IS NOT TRUE) AS unreleased,
+      p.summary, coalesce(s.tier = 'T1', false) AS first_party, p.source_id, s.name AS source_name, p.url, s.icon_url,
       st.public_id::text AS story_id, coalesce(p.published_at, p.discovered_at) AS at
     FROM unnest(${ids}::text[]) cited(id) LEFT JOIN publications p ON p.article_id = cited.id
     LEFT JOIN sources s ON s.id = p.source_id LEFT JOIN stories st ON st.id = p.story_id`;
   for (const r of rows) {
     out.set(r.id, {
       available: r.available,
+      unreleased: r.unreleased,
       summary: r.summary,
       firstParty: r.first_party,
       sourceId: r.source_id,
       sourceName: r.source_name,
+      sourceUrl: r.url,
       sourceIcon: r.icon_url,
       publishedAt: r.at,
       storyId: r.story_id,
@@ -218,7 +224,7 @@ function citationMetadata(raw: Record<string, any>, a: Availability | undefined)
   return {
     summary: raw.summary ?? a?.summary ?? null,
     sourceName: String(a?.sourceName ?? raw.sourceName ?? raw.source?.name ?? ""),
-    sourceUrl: String(raw.sourceUrl ?? raw.links?.original ?? ""),
+    sourceUrl: String(a?.sourceUrl ?? raw.sourceUrl ?? raw.links?.original ?? ""),
     publishedAt: a?.publishedAt?.toISOString() ?? (raw.publishedAt ? new Date(raw.publishedAt).toISOString() : null),
   };
 }
@@ -233,9 +239,10 @@ function citationFrom(raw: Record<string, any>, avail: Map<string, Availability>
   const id = raw.itemId ?? null;
   const a = id ? avail.get(id) : undefined;
   if (!stillPublic(raw, avail)) {
-    // Withdrawn since: the reader sees a marked title; the summary and links are not sent at all.
+    // Keep a previously published title marked as withdrawn. A scheduled citation has no public identity yet.
     return {
-      itemId: id, title: String(raw.title ?? ""), summary: null, sourceName: "", sourceUrl: "", sourceIconUrl: null,
+      itemId: a?.unreleased ? null : id, title: a?.unreleased ? "暂未公开" : String(raw.title ?? ""),
+      summary: null, sourceName: "", sourceUrl: "", sourceIconUrl: null,
       firstParty: false, publishedAt: null, available: false,
     };
   }

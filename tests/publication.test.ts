@@ -229,8 +229,9 @@ test("revoking only redistribution keeps the website body and removes it from fu
 test("a withdrawn item leaves every report exit", async () => {
   const id = await article();
   await publishArticle(id, released());
+  const original = JSON.parse((await get(`/api/site/items/${id}`)).body).links.original;
   const content = {
-    sections: [{ label: "模型", items: [{ itemId: id, title: `LEAD-${T}`, summary: `QUOTED-${T}`, sourceUrl: `https://example.com/original-${T}`, sourceName: "Test" }] }],
+    sections: [{ label: "模型", items: [{ itemId: id, title: `LEAD-${T}`, summary: `QUOTED-${T}`, sourceUrl: original, sourceName: "Test" }] }],
     flashes: [],
   };
   await sql`INSERT INTO reports (kind, key, window_start, window_end, content, generated_at)
@@ -243,7 +244,7 @@ test("a withdrawn item leaves every report exit", async () => {
   for (const url of reports) {
     const res = await get(url);
     assert.equal(res.status, 200, url);
-    assert.ok(!res.body.includes(`QUOTED-${T}`) && !res.body.includes(`original-${T}`), `${url} still quotes the withdrawn item`);
+    assert.ok(!res.body.includes(`QUOTED-${T}`) && !res.body.includes(original), `${url} still quotes the withdrawn item`);
   }
   const list = await get("/api/v1/dailies");
   assert.ok(list.body.includes(REPORT_KEY), "/api/v1/dailies lists the report");
@@ -474,6 +475,22 @@ test("unchanged republishing preserves freshness, while URL-only changes still r
   assert.equal(changed.url, url);
   assert.ok(changed.updated_at > aged.updated_at);
   assert.equal(changed.revision, before.revision + 1);
+});
+
+test("direct article links, downloads, sharing and bookmarks respect the selection release time", async (t) => {
+  const id = await article();
+  const release = Date.now() + 60_000;
+  await publishArticle(id, { releasedAt: new Date(release) });
+  const paths = [`/api/site/items/${id}`, `/api/site/items/${id}/original`, `/items/${id}/markdown`,
+    `/og/items/${id}.png`, `/og/posters/${id}.png`];
+  const statuses = () => Promise.all(paths.map(async (url) => (await get(url)).status));
+  const bookmark = async () => JSON.parse((await get(`/api/site/items/availability?ids=${id}`)).body)[id];
+  t.mock.timers.enable({ apis: ["Date"], now: release - 1 });
+  assert.deepEqual(await statuses(), paths.map(() => 404));
+  assert.deepEqual(await bookmark(), { status: "unavailable" });
+  t.mock.timers.tick(1);
+  assert.deepEqual(await statuses(), paths.map(() => 200));
+  assert.equal((await bookmark()).status, "public");
 });
 
 test("a cached share-image validator never outlives the selected verdict or a withdrawal", async () => {

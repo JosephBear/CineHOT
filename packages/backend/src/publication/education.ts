@@ -22,7 +22,8 @@ function directionTags(key: EducationDirection) {
 const COLUMNS = sql`p.article_id AS id, p.title, p.summary, s.name AS source, p.url, p.timeline_at AS at`;
 const FROM = sql`FROM publications p JOIN sources s ON s.id = p.source_id`;
 function readable(now: Date) {
-  return sql`${listedCondition(now)} AND s.participation_mode = 'editorial' AND p.url ~* '^https?://[^[:space:]]+$'
+  return sql`${listedCondition(now)} AND s.participation_mode = 'editorial'
+    AND p.url ~* '^https?://([^/?#@:[:space:]]+|\\[[0-9a-f:.]+\\])(:[0-9]{1,5})?([/?#][^[:space:]]*)?$'
     AND p.title !~* '(招生|报名通道|报名开启|开放报名|招募学员|apply now|admissions? open|enroll now)' `;
 }
 
@@ -42,20 +43,21 @@ function resource(r: ResourceRow, kind: EducationResource["kind"] = "item"): Edu
 // The most specific description wins. Unclassified education remains in the unfiltered list.
 const FORMAT = sql`CASE
   WHEN concat_ws(' ', p.title, p.summary) ~* '(学生作品|毕业作品|毕业短片|学生短片|毕业创作|student film).*(复盘|回顾|拆解|创作谈|幕后|breakdown)|(复盘|拆解).*(学生作品|毕业作品|学生短片)' THEN 'student'
-  WHEN '大师班' = ANY(p.tags) OR p.title ~* '(讲座|大师班|工作坊|讲堂|master ?class|lecture|workshop)' THEN 'talk'
-  WHEN '影视院校' = ANY(p.tags) OR p.title ~* '(院校|学院|课程设计|课堂|教改|教学法|教案|film school)' THEN 'school'
-  WHEN '课程/教学' = ANY(p.tags) OR p.title ~* '(课程|公开课|系列课|course)' THEN 'course'
+  WHEN '大师班' = ANY(p.tags) OR concat_ws(' ', p.title, p.summary) ~* '(讲座|大师班|工作坊|讲堂|master ?class|lecture|workshop)' THEN 'talk'
+  WHEN '影视院校' = ANY(p.tags) OR p.title ~* '(院校|学院)'
+    OR concat_ws(' ', p.title, p.summary) ~* '(课程设计|课堂|教改|教学法|教案|film school)' THEN 'school'
+  WHEN '课程/教学' = ANY(p.tags) OR concat_ws(' ', p.title, p.summary) ~* '(课程|公开课|系列课|(?<![a-z])courses?(?![a-z]))' THEN 'course'
   END`;
 
 function lesson(row: ResourceRow & { format: EducationKind | null }): EducationItem {
   // Only explicit labels. Authors of articles and hosts of channels are not necessarily teachers.
   const text = [row.title, row.summary].join("。");
-  const speaker = /(?:主讲人?|讲师)\s*[:：]\s*([^，。；！!？?\n|]{1,40})(?=[，。；！!？?\n|]|$)/u.exec(text);
-  const level = /(?:适用阶段|适合人群|面向对象)\s*[:：]\s*([^，。；！!？?\n|]{1,32})(?=[，。；！!？?\n|]|$)/u.exec(text);
+  const speaker = /(?:主讲人?|讲师)\s*[:：]\s*([^，,。；;！!？?\n|]{1,40})(?=[，,。；;！!？?\n|]|$)/u.exec(text);
+  const level = /(?:适用阶段|适合人群|面向对象)\s*[:：]\s*([^，,。；;！!？?\n|]{1,32})(?=[，,。；;！!？?\n|]|$)/u.exec(text);
   let summary = row.summary ?? "";
   // Remove leading labels only when the same evidence is already shown with the byline.
   for (const match of [speaker, level].sort((a, b) => (a?.index ?? 0) - (b?.index ?? 0))) {
-    if (match && summary.startsWith(match[0])) summary = summary.slice(match[0].length).replace(/^[，。；\n|]\s*/u, "");
+    if (match && summary.startsWith(match[0])) summary = summary.slice(match[0].length).replace(/^[，,。；;！!？?\n|]\s*/u, "");
   }
   return { ...resource(row), summary: summary || null, format: row.format, speaker: speaker?.[1].trim() || null, level: level?.[1].trim() || null };
 }

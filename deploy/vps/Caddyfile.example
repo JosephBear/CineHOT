@@ -10,7 +10,7 @@ example.your-domain.com {
   bind 10.0.0.10
   encode zstd gzip
   header X-Robots-Tag "noindex, nofollow"
-  @private path /admin /admin/* /api/admin /api/admin/* /api/auth /api/auth/*
+  @private path_regexp private (?i)^/+(admin|preview|api/+admin|api/+auth)(/|[.]data$|$)
   respond @private 404
   reverse_proxy 127.0.0.1:3000
 }

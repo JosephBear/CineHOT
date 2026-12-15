@@ -95,7 +95,8 @@ test("the admin can reorder and preview a saved draft while public education is 
     title: guide.title, intro: guide.intro, steps: ["准备", "练习", "比较"], direction: "editing",
     refs: [{ kind: "item", id: "first", note: "先看画面" }, { kind: "item", id: "second", note: "再听声音" }],
   };
-  const api = fakeApi(async (url, _res, req) => {
+  const api = fakeApi(async (url, res, req) => {
+    if (url.pathname === "/api/auth/logout") return res.writeHead(204).end();
     if (url.pathname === "/api/admin/me") return { name: "编审", csrf: "fixture-token" };
     if (url.pathname === "/api/admin/nav-counts") return {};
     if (url.pathname === "/api/admin/education/editing/save") {
@@ -131,6 +132,13 @@ test("the admin can reorder and preview a saved draft while public education is 
     assert.equal(csrf, "fixture-token");
     assert.equal(revision, 1);
     assert.deepEqual(content.refs.map(r => r.id), ["second", "first"]);
+    const logout = page.getByRole("button", { name: "退出登录" });
+    await expect(logout).toBeVisible();
+    await page.setViewportSize({ width: 360, height: 720 });
+    await expect(logout).toBeVisible();
+    const submitted = page.waitForRequest(web.origin + "/api/auth/logout");
+    await logout.click();
+    assert.equal((await submitted).method(), "POST");
   } finally {
     await browser.close();
     await web.stop();

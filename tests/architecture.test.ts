@@ -114,7 +114,7 @@ test("the public scope and the composite rule are spelled once, in publication/s
 // unread field still costs a query; each check names what to delete. They compare names, so a column
 // whose name its table's code also uses for something else slips through. Tests, fixtures and local
 // tools do not make anything used.
-const PRODUCTION = ["packages/backend/src", "packages/contracts/src", "apps/api/src", "apps/worker/src", "apps/web/app"];
+const PRODUCTION = ["packages/backend/src", "packages/contracts/src", "apps/api/src", "apps/worker/src", "apps/web/app", "deploy/probe"];
 /** The site's modules (modules/<name>/), their tests and local tools left out. */
 const modules = (kind?: RegExp) => (existsSync(path.join(ROOT, "modules")) ? sources("modules", kind).filter(({ file }) => !/\/(tests|scripts)\//.test(file)) : []);
 /** The modules' pages: each one's web.tsx and web/ folder. */

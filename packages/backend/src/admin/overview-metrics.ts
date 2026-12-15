@@ -1,5 +1,5 @@
 import type { BeforeJson } from "@aihot/contracts/admin";
-import type { OverviewBudget, OverviewCost, OverviewDays, SourcePerformance } from "@aihot/contracts/admin-overview";
+import type { OverviewCost, OverviewDays, SourcePerformance } from "@aihot/contracts/admin-overview";
 import { sql } from "../db.ts";
 import { capabilities } from "../editorial/models.ts";
 import { budgetMessage } from "../providers/receipts.ts";
@@ -15,10 +15,13 @@ export async function sourcePerformance(days: OverviewDays, now: Date) {
     WITH runs AS (
       SELECT source_id, count(*) FILTER (WHERE current_window AND counted) AS runs,
         count(*) FILTER (WHERE current_window AND counted AND status='failed') AS failed,
+        count(*) FILTER (WHERE current_window AND counted AND status='ok' AND NOT unchanged AND found_count=0) AS empty_reads,
+        count(*) FILTER (WHERE current_window AND counted AND status='ok' AND unchanged) AS unchanged_reads,
         count(*) FILTER (WHERE NOT current_window AND counted) AS previous_runs,
         count(*) FILTER (WHERE NOT current_window AND counted AND status='failed') AS previous_failed,
         sum((detail->>'detailFailures')::int) FILTER (WHERE current_window) AS detail_failures
-      FROM (SELECT source_id, status, detail, started_at >= ${since} AS current_window,
+      FROM (SELECT source_id, status, detail, found_count, started_at >= ${since} AS current_window,
+        coalesce(detail->>'notModified'='true' OR detail->>'httpStatus'='304', false) AS unchanged,
         status IN ('ok','failed') AND coalesce(error,'') NOT LIKE ${budgetMessage("%", "%")} AS counted
         FROM fetch_runs WHERE started_at >= ${windowStart(2 * days, now)} AND started_at < ${now}) f
       GROUP BY source_id
@@ -46,6 +49,7 @@ export async function sourcePerformance(days: OverviewDays, now: Date) {
     SELECT s.id, s.name, s.enabled, s.participation_mode AS mode, s.health, s.interval_minutes AS "intervalMinutes",
       s.last_ok_at AS "lastOkAt", s.last_fetch_at AS "lastFetchAt", s.next_fetch_at AS "nextFetchAt",
       coalesce(r.runs,0) AS runs, coalesce(r.failed,0) AS failed,
+      coalesce(r.empty_reads,0) AS "emptyReads", coalesce(r.unchanged_reads,0) AS "unchangedReads",
       coalesce(r.previous_runs,0) AS "previousRuns", coalesce(r.previous_failed,0) AS "previousFailed",
       coalesce(r.detail_failures,0) AS "detailFailures", coalesce(d.n,0) AS discoveries,
       coalesce(a.n,0) AS added, coalesce(a.body_failures,0) AS "bodyFailures", a.body_example AS "bodyExample",
@@ -57,17 +61,7 @@ export async function sourcePerformance(days: OverviewDays, now: Date) {
   return rows.map(row => ({ ...row, selectionRate: row.scored ? row.selectedScored / row.scored : null }));
 }
 
-/** Match the live-request circuit breaker, including a manual reset of the daily window only. */
-export async function overviewBudgets(now: Date) {
-  return sql<BeforeJson<OverviewBudget>[]>`
-    SELECT b.service, b.per_minute AS "perMinute", b.per_hour AS "perHour", b.per_day AS "perDay", b.daily_reset_at AS "resetAt",
-      count(a.id) FILTER (WHERE a.started_at > ${new Date(now.getTime()-60_000)}) AS minute,
-      count(a.id) FILTER (WHERE a.started_at > ${new Date(now.getTime()-3600_000)}) AS hour,
-      count(a.id) FILTER (WHERE a.started_at > coalesce(b.daily_reset_at, '-infinity'::timestamptz)) AS day
-    FROM budgets b LEFT JOIN receipt_attempts a ON a.service=b.service AND a.origin='live'
-      AND a.started_at > ${windowStart(1, now)} AND a.started_at <= ${now}
-    GROUP BY b.service ORDER BY day DESC, b.service`;
-}
+export { overviewBudgets } from "../operations/overview-runtime.ts";
 
 /** Do the arithmetic in PostgreSQL numeric. A paid attempt owns its cost. Never add the copy
  * stored on receipts, or combine two currencies. Only attributable article subjects are joined. */
@@ -80,29 +74,36 @@ export async function overviewCosts(days: OverviewDays, now: Date) {
         t.cost, t.cost_basis, CASE WHEN t.cost IS NULL THEN p.currency ELSE t.currency END AS currency,
         p.input_per_mtok, coalesce(p.cached_per_mtok,p.input_per_mtok) AS cached_price, p.output_per_mtok,
         CASE WHEN t.usage->>'prompt_tokens' ~ '^[0-9]{1,12}$' THEN (t.usage->>'prompt_tokens')::numeric END AS input,
-        CASE WHEN t.usage->>'completion_tokens' ~ '^[0-9]{1,12}$' THEN (t.usage->>'completion_tokens')::numeric END AS output,
-        coalesce(t.usage->'prompt_tokens_details'->>'cached_tokens',t.usage->>'prompt_cache_hit_tokens','0') AS cached
+        CASE WHEN t.usage->>'completion_tokens' ~ '^[0-9]{1,12}$' THEN (t.usage->>'completion_tokens')::numeric
+          WHEN r.purpose='embedding' AND t.usage->>'completion_tokens' IS NULL THEN 0 END AS output,
+        CASE WHEN usage.cached ~ '^[0-9]{1,12}$' THEN usage.cached::numeric END AS cached
       FROM receipt_attempts t JOIN receipts r ON r.id=t.receipt_id
+      CROSS JOIN LATERAL (SELECT coalesce(t.usage->'prompt_tokens_details'->>'cached_tokens',
+        t.usage->>'prompt_cache_hit_tokens','0') AS cached) usage
+      -- A batch names only its first article. Only a single-input embedding has a known owner.
       LEFT JOIN articles a ON starts_with(r.subject,'article:') AND a.id=split_part(substr(r.subject,9),'@',1)
+        AND (r.purpose <> 'embedding' OR r.request->>'count'='1')
       LEFT JOIN LATERAL (
         SELECT * FROM service_prices WHERE service=t.service AND model IN ('',t.model)
         ORDER BY model DESC LIMIT 1
       ) p ON t.cost IS NULL
       WHERE t.origin='live' AND t.started_at >= ${windowStart(days, now)} AND t.started_at < ${now}
     ), priced AS MATERIALIZED (
-      SELECT service, model, purpose, evaluation, source_id, currency, attempt, CASE WHEN cost_basis='actual' AND currency IS NOT NULL THEN cost END AS actual,
-        CASE WHEN currency IS NULL THEN NULL WHEN cost_basis='estimated' THEN cost
-          WHEN cost IS NULL AND cached ~ '^[0-9]{1,12}$' THEN
-            CASE WHEN cached::numeric <= input AND output IS NOT NULL THEN
-              (CASE WHEN input=cached::numeric THEN 0 ELSE (input-cached::numeric)*input_per_mtok END
-                + CASE WHEN cached='0' THEN 0 ELSE cached::numeric*cached_price END
-                + CASE WHEN output=0 THEN 0 ELSE output*output_per_mtok END) / 1000000 END
+      SELECT service, model, purpose, evaluation, source_id, currency, attempt,
+        cost IS NULL AND cached <= input AND output IS NOT NULL AS usable_usage,
+        CASE WHEN cost_basis='actual' AND currency IS NOT NULL THEN cost END AS actual,
+        CASE WHEN currency IS NULL THEN NULL WHEN cost_basis='estimated' AND cost IS NOT NULL THEN cost
+          WHEN cost IS NULL AND cached <= input AND output IS NOT NULL THEN
+            (CASE WHEN input=cached THEN 0 ELSE (input-cached)*input_per_mtok END
+              + CASE WHEN cached=0 THEN 0 ELSE cached*cached_price END
+              + CASE WHEN output=0 THEN 0 ELSE output*output_per_mtok END) / 1000000
         END AS estimated
       FROM attempts
     )
     SELECT service, model, purpose, evaluation, source_id AS "sourceId", currency, count(*) AS attempts,
       count(*) FILTER (WHERE attempt>1) AS retries, sum(actual) AS actual, sum(estimated) AS estimated,
-      count(*) FILTER (WHERE actual IS NULL AND estimated IS NULL) AS unknown
+      count(*) FILTER (WHERE actual IS NULL AND estimated IS NULL) AS unknown,
+      count(*) FILTER (WHERE usable_usage AND estimated IS NULL) AS "missingPrice"
     FROM priced GROUP BY service,model,purpose,evaluation,source_id,currency
     ORDER BY evaluation, attempts DESC,service,model,purpose,source_id,currency`;
   const steps = new Map(Object.values(capabilities()).flatMap(c => c.purposes.map(p => [p, c.label.split("（")[0]] as const)));

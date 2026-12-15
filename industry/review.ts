@@ -1,5 +1,6 @@
 // Editorial screening for a private comparison. Neither the production threshold nor seats are changed.
-export const REVIEW_VERSION = "cinehot-review-3";
+import { isNewsIndexLink } from "./news-index.ts";
+export const REVIEW_VERSION = "cinehot-review-4";
 export const DECISIONS = ["read", "brief", "verify", "combine", "normal"] as const;
 export type Recommendation = typeof DECISIONS[number];
 export type EditorialItem = {
@@ -29,6 +30,7 @@ function hasMethod(title: string) {
 export function reviewArticle(item: EditorialItem): Suggestion {
   const title = clean(item.title), summary = clean(item.summary ?? ""), text = title + " " + summary;
   const reasons: string[] = [];
+  if (item.exactUrl && isNewsIndexLink(item.exactUrl)) reasons.push("仅有新闻索引链接，需核对出版方原文");
   if (!title || summary.length < 18 || /(?:点击|扫码)查看全文|订阅后阅读|access denied|^sign in\b/i.test(summary)) reasons.push("缺少足够的摘要或可读证据");
   if (item.category === "ai" && !screen.test(text)) reasons.push("未找到与影视制作的明确联系");
   if (hype.test(text)) reasons.push(item.firstParty ? "厂商效果主张需独立核对" : "最高级或首创表述需核实");
@@ -62,7 +64,9 @@ function identity(item: EditorialItem) {
     /套装|套件|组合|\bkit\b/.test(title) ? "kit" : /固件|firmware/.test(title) ? "firmware" :
     /更新|修复|升级|update|resolve\s*\d+\./.test(title) ? "update" :
     /发布|推出|上市|亮相|announces?|launch/.test(title) ? "launch" : "";
-  return {brand, keys, version, event, preview:/预告|预览|预热|先导|preview|teaser/.test(title), method:hasMethod(title), roundup:!!item.composite || roundup.test(title)};
+  // A review deserves its own card even if the summary does not warrant a reading recommendation.
+  const method = hasMethod(title) || /评测|上手|实验室测试|\breviews?\b|\blab tests?\b/.test(title);
+  return {brand, keys, version, event, preview:/预告|预览|预热|先导|preview|teaser/.test(title), method, roundup:!!item.composite || roundup.test(title)};
 }
 
 type Features = ReturnType<typeof identity>;
@@ -70,12 +74,17 @@ const different: Comparison = {kind:"different",reason:"未确认是同一事实
 function compare(a: EditorialItem, b: EditorialItem, x: Features, y: Features): Comparison {
   if (x.roundup || y.roundup) return {kind:"roundup",reason:"综合报道保留独立阅读入口"};
   if (x.brand>=0 && y.brand>=0 && x.brand!==y.brand) return different;
-  if (x.version !== y.version || (x.keys.length && y.keys.length && !x.keys.some(k=>y.keys.includes(k)))) return different;
-  if (x.preview !== y.preview) return x.keys.some(k=>y.keys.includes(k)) ? {kind:"progress",reason:"预告和正式发布分开保留"} : different;
-  if (x.method || y.method) return x.keys.some(k=>y.keys.includes(k)) || (a.factId && a.factId === b.factId)
+  const sameModel = x.keys.some(k=>y.keys.includes(k));
+  const sameFact = a.factId && a.factId === b.factId;
+  const sameUrl = a.exactUrl && a.exactUrl === b.exactUrl;
+  if (x.version !== y.version || (x.keys.length && y.keys.length && !sameModel)) return different;
+  if (x.preview !== y.preview) return sameModel ? {kind:"progress",reason:"预告和正式发布分开保留"} : different;
+  if (x.method || y.method) return sameModel || sameFact
     ? {kind:"progress",reason:"同一主题的实测、访谈或教学，保留独立角度"} : different;
-  if (a.exactUrl && a.exactUrl === b.exactUrl) return {kind:"repeat",reason:"原文地址相同"};
-  if (a.factId && a.factId===b.factId) return {kind:"repeat",reason:"已归入同一事实，复核是否需保留独立卡片"};
+  // A fact can be corrected later, and a single product page can cover successive releases.
+  if (x.event && y.event && x.event!==y.event && (sameUrl || sameFact)) return {kind:"progress",reason:"事件性质有差异，保留进展"};
+  if (sameUrl) return {kind:"repeat",reason:"原文地址相同"};
+  if (sameFact) return {kind:"repeat",reason:"已归入同一事实，复核是否需保留独立卡片"};
   if (x.keys.length!==1 || y.keys.length!==1 || x.keys[0]!==y.keys[0]) return different;
   if (x.event && x.event===y.event) return {kind:"repeat", reason:"型号、版本和发布类型一致，建议对照两篇新增信息"};
   return {kind:"progress",reason:"型号相关，事件性质有差异，保留进展"};

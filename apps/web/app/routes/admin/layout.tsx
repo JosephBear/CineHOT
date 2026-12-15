@@ -85,6 +85,14 @@ function NavItem({ to, label, count, counts, countsKey, tone }: AdminNavEntry & 
   );
 }
 
+function SignOut({ className }: { className: string }) {
+  return (
+    <form method="post" action="/api/auth/logout" className={className}>
+      <button type="submit" className="min-h-11 px-2 text-ink-3 hover:text-ink-2 lg:min-h-0 lg:px-0">退出登录</button>
+    </form>
+  );
+}
+
 export default function AdminLayout({ loaderData }: Route.ComponentProps) {
   const { me, counts, countsKey } = loaderData;
   const navigation = useNavigation();
@@ -116,17 +124,16 @@ export default function AdminLayout({ loaderData }: Route.ComponentProps) {
             <span className="truncate">{me.name}</span>
             {me.dev && <span className="rounded-mark bg-amber/15 px-1.5 text-[11px] font-medium text-amber">开发</span>}
           </div>
-          <form method="post" action="/api/auth/logout" className="mt-1.5">
-            <button type="submit" className="text-ink-4 hover:text-ink-2">退出登录</button>
-          </form>
+          <SignOut className="mt-1.5" />
         </div>
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="sticky top-0 z-40 border-b border-line bg-bg/85 backdrop-blur lg:hidden">
-          <div className="flex items-center gap-2 px-4 pt-3">
+          <div className="flex items-center gap-2 pl-4 pr-2">
             <RingMark className="size-5 text-accent" />
-            <span className="text-[14px] font-semibold text-ink">{`${SITE.name} 后台`}</span>
+            <span className="truncate text-[14px] font-semibold text-ink">{`${SITE.name} 后台`}</span>
             {me.dev && <span className="rounded-mark bg-amber/15 px-1.5 text-[11px] font-medium text-amber">开发</span>}
+            <SignOut className="ml-auto shrink-0 text-[13px]" />
           </div>
           <nav className="scrollbar-none flex gap-1 overflow-x-auto px-3 py-2">
             {flat.map((i) => {

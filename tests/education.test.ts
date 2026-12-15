@@ -207,3 +207,24 @@ test("corrections, withdrawals, stale references and source removal immediately 
   assert.equal((await change("restore", 1, { version: 0 }, "screenwriting")).statusCode, 200);
   await get(`${site}/screenwriting`);
 });
+
+test("lesson formats use summary evidence and bylines stop at punctuation without swallowing the lesson", async () => {
+  const src = "editing-lessons";
+  await sql`INSERT INTO sources(id,name,kind) VALUES (${src},'剪辑教研室','rss')`;
+  await add("editing-course", "声音与剪辑", ["剪辑"], { src, summary: "讲师: Lin, 面向对象: 初级; 这门公开课分三步讲解对白剪辑。" });
+  await add("editing-talk", "镜头的时长", ["课程/教学"], { src, summary: "导演在大师班中分析长镜头。" });
+  await add("editing-school", "一场对话", [], { src, summary: "教师分享实拍课的教案与评价方式。" });
+  await add("bad-authority", "空地址课程", ["剪辑"], { src, url: "https:///course" });
+  await add("private-address", "私密链接课程", ["剪辑"], { src, url: "https://user@example.org/course" });
+  const page = await get(`${site}?source=剪辑教研室`);
+  assert.equal(page.total, 3);
+  const course = (await get(`${site}?source=剪辑教研室&kind=course`)).items[0];
+  assert.equal(course.id, "editing-course");
+  assert.equal(course.speaker, "Lin");
+  assert.equal(course.level, "初级");
+  assert.equal(course.summary, "这门公开课分三步讲解对白剪辑。");
+  assert.equal((await get(`${site}?source=剪辑教研室&kind=talk`)).items[0].id, "editing-talk");
+  assert.equal((await get(`${site}?source=剪辑教研室&kind=school`)).items[0].id, "editing-school");
+  const latest = (await get(`${site}/editing`)).latest.filter((r: { source: string }) => r.source === "剪辑教研室");
+  assert.deepEqual(latest.map((r: { id: string }) => r.id), ["editing-course"]);
+});

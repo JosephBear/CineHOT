@@ -5,7 +5,7 @@ import { readOverviewDisks } from "./overview-storage.ts";
 import { isValidDate } from "@aihot/contracts/time";
 import { sql } from "../db.ts";
 import { backupConfigured } from "./backup.ts";
-import { workerState, liveScore, latestPublished, pendingArticles } from "./overview-runtime.ts";
+import { workerState, liveScore, latestPublished, overviewBudgets, pendingArticles } from "./overview-runtime.ts";
 import type { Finding } from "../notify/feishu.ts";
 import { sourceHealth } from "../sources/health.ts";
 import type { Signal } from "./alert-channel.ts";
@@ -37,31 +37,30 @@ function businessSignal(f: Finding): Signal[] {
 // Count attempts, including failures and retries, on the same rolling windows as receipts.ts.
 // Emit one incident per service, showing its most constrained window.
 async function budgets(now: number) {
-  const rows = await sql<{ service: string; per_minute: number; per_hour: number; per_day: number; m: number; h: number; d: number }[]>`
-    SELECT b.service, b.per_minute, b.per_hour, b.per_day,
-      count(*) FILTER (WHERE started_at > ${new Date(now - 60_000)})::int m,
-      count(*) FILTER (WHERE started_at > ${new Date(now - 3600_000)})::int h,
-      count(*) FILTER (WHERE b.daily_reset_at IS NULL OR started_at > b.daily_reset_at)::int d
-    FROM budgets b JOIN receipt_attempts a ON a.service=b.service
-    WHERE a.origin='live' AND started_at > ${new Date(now - 86_400_000)} AND started_at <= ${new Date(now)}
-      AND least(b.per_minute, b.per_hour, b.per_day)>0 GROUP BY b.service`;
+  const rows = await overviewBudgets(new Date(now));
+  const observed = new Set<string>();
   const signals: Signal[] = [];
   for (const r of rows) {
-    const windows: [string, number, number][] = [["滚动 24 小时", r.d, r.per_day], ["小时", r.h, r.per_hour], ["分钟", r.m, r.per_minute]];
+    // A paused service cannot prove recovery. An active one with no attempts left in the window can.
+    if (Math.min(r.perMinute, r.perHour, r.perDay) <= 0) continue;
+    const key = objectId(r.service);
+    observed.add(key);
+    const windows: [string, number, number][] = [["滚动 24 小时", r.day, r.perDay], ["小时", r.hour, r.perHour], ["分钟", r.minute, r.perMinute]];
     const [window, used, max] = windows.sort((a, b) => b[1] / b[2] - a[1] / a[2])[0];
     if (used < max * 0.8) continue;
-    const key = objectId(r.service);
     const name = ["llm","embedding","deepseek","dashscope","zhipu","mimo","socialdata","jina","dajiala"].includes(r.service) ? r.service : key;
     signals.push({ key, issue: "请求预算", level: used >= max ? "now" : "today",
       impact: `${name} ${used >= max ? "已耗尽额度，任务等待" : "接近限额"}`,
       evidence: `${window}实际尝试 ${used} / ${max} 次`, action: "检查重试和队列，等待窗口释放或核对预算设置" });
   }
-  await checkAlertMail("budget", signals, now);
+  await checkAlertMail("budget", signals, now, key => observed.has(key));
 }
 
 type Sample = { sampledAt: string; disks: { id: string; totalBytes: number; freeBytes: number; daysLeft: number | null }[] };
 export async function checkDiskSpace(sample: Sample | null, now: number) {
-  if (!sample || !(Math.abs(now - Date.parse(sample.sampledAt)) <= 2 * 3600_000)) return;
+  // Even without fresh evidence the next check must expose interrupted sends as unknown.
+  const age = sample ? now - Date.parse(sample.sampledAt) : NaN;
+  if (!sample || !(age >= 0 && age < 2 * 3600_000)) return checkAlertMail("disk", [], now, () => false);
   const observed = new Set<string>();
   const signals: Signal[] = [];
   for (const d of sample.disks) {

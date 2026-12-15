@@ -442,6 +442,23 @@ test("failed deliveries remain open after a day and through resend until confirm
   assert.ok((await checkAlerts(now+25*3600_000+120_000)).sent.includes("deliveries.failed:recovered"));
 });
 
+test("only live attempts can open or resolve a provider refusal", async () => {
+  const [receipt] = await sql`INSERT INTO receipts(logical_key,service,purpose,status)
+    VALUES ('offline-refusal','test-provider','test','failed') RETURNING id`;
+  const issue = async () => (await collectFindings()).find(f => f.key === "provider.refused.test-provider");
+  await sql`INSERT INTO receipt_attempts(receipt_id,attempt,service,status,error,origin,started_at) VALUES
+    (${receipt.id},1,'test-provider','failed','HTTP 402 insufficient balance','replay',now()-interval '5 min'),
+    (${receipt.id},2,'test-provider','failed','HTTP 402 insufficient balance','imported',now()-interval '4 min')`;
+  assert.equal(await issue(), undefined);
+  await sql`INSERT INTO receipt_attempts(receipt_id,attempt,service,status,error,origin,started_at) VALUES
+    (${receipt.id},3,'test-provider','failed','HTTP 402 insufficient balance','live',now()-interval '3 min'),
+    (${receipt.id},4,'test-provider','received',null,'replay',now()-interval '2 min'),
+    (${receipt.id},5,'test-provider','received',null,'imported',now()-interval '1 min')`;
+  assert.ok(await issue());
+  await sql`INSERT INTO receipt_attempts(receipt_id,attempt,service,status) VALUES (${receipt.id},6,'test-provider','received')`;
+  assert.equal(await issue(),undefined);
+});
+
 test("a refused provider stays open without a newer successful call", async () => {
   const now=Date.now();
   const [r]=await sql<{id:number}[]>`INSERT INTO receipts(logical_key,service,purpose,status) VALUES('lifecycle-refusal','deepseek','summarize_article','failed') RETURNING id`;

@@ -95,8 +95,8 @@ function pageResponse(req: import("node:http").IncomingMessage, res: import("nod
   const target = req.url ?? "/";
   // An origin-form target is a path even when it starts with //, not a new URL authority.
   const url = new URL(target.startsWith("/") ? `http://web.local${target}` : target, "http://web.local");
-  const pathname = decodeURIComponent(url.pathname).replace(/\.data$/, "");
-  const publicRead = (req.method === "GET" || req.method === "HEAD") && !isPrivatePage(pathname);
+  const privatePage = isPrivatePage(decodeURIComponent(url.pathname));
+  const publicRead = (req.method === "GET" || req.method === "HEAD") && !privatePage;
   if (publicRead && url.pathname.endsWith(".data")) {
     url.searchParams.delete("_routes");
     req.url = url.pathname + url.search;
@@ -108,6 +108,7 @@ function pageResponse(req: import("node:http").IncomingMessage, res: import("nod
   res.writeHead = ((status: number, messageOrHeaders?: string | import("node:http").OutgoingHttpHeaders, headers?: import("node:http").OutgoingHttpHeaders) => {
     const outgoing = typeof messageOrHeaders === "string" ? headers : messageOrHeaders;
     for (const [name, value] of Object.entries(outgoing ?? {})) if (value !== undefined) res.setHeader(name, value);
+    if (privatePage) res.setHeader("Referrer-Policy", "no-referrer");
     // Download managers can treat prefetched .data with the unknown text/x-script type as a file.
     // Turbo-stream is text decoded from the response body; its client does not depend on the MIME.
     if (url.pathname.endsWith(".data") && res.getHeader("Content-Type") === "text/x-script") {

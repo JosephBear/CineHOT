@@ -11,7 +11,7 @@ export function loader({ request }: Route.LoaderArgs) {
 }
 export const meta: Route.MetaFunction = () => [{ title: "告警投递 · CineHOT" }];
 
-const statusLabels: Record<string,string> = {pending:"待投递",sending:"发送中",sent:"已发送",failed:"失败",unknown:"结果未知",cancelled:"已取消"};
+const statusLabels: Record<string,string> = {pending:"待投递",sending:"发送中",sent:"中继已受理",failed:"失败",unknown:"结果未知",cancelled:"已取消"};
 const kinds: Record<string,string> = {open:"首次",escalation:"升级",reminder:"提醒",recovery:"恢复"};
 
 export default function Alerts({ loaderData:{status,rows} }: Route.ComponentProps) {
@@ -22,7 +22,7 @@ export default function Alerts({ loaderData:{status,rows} }: Route.ComponentProp
     {until:cancel ? null : new Date(Date.now()+minutes*60000).toISOString(), reason:cancel ? "cancel" : reason},
     {success:cancel ? "已取消静默" : "已设置限时静默"});
   function reconcile(id:string,result:"sent"|"failed") {
-    const info = result==="sent" ? "已送达" : "未送达，记录为失败且不再重试";
+    const info = result==="sent" ? "已被中继受理" : "未被中继受理，记录为失败且不再重试";
     if (window.confirm("请先核对邮件中继的记录。确认本次投递"+info+"？")) {
       void run("POST","/api/admin/alerts/reconcile",{id,result,reason:"provider_checked"},{success:"已保存核对结果"});
     }
@@ -32,7 +32,7 @@ export default function Alerts({ loaderData:{status,rows} }: Route.ComponentProp
       <Card title="邮件中继">
         <p className="mb-2 text-lg font-medium">{!status.enabled ? "外发已关闭" : !status.configured ? "配置未完整" : "外发已启用"}</p>
         <p className="text-sm text-ink-2">待处理 {status.pending}　当前失败 {status.failed}　历史失败 {status.historicalFailed}　未知 {status.unknown}</p>
-        <p className="mt-3 text-sm text-ink-3">最近一次已发送　{status.lastSentAt ? bj(status.lastSentAt,true) : "暂无记录"}</p>
+        <p className="mt-3 text-sm text-ink-3">最近一次中继受理　{status.lastSentAt ? bj(status.lastSentAt,true) : "暂无记录"}</p>
       </Card>
       <Card title="维护静默">
         {status.mutedUntil ? <div className="flex flex-wrap items-center justify-between gap-2">
@@ -57,8 +57,8 @@ export default function Alerts({ loaderData:{status,rows} }: Route.ComponentProp
         <span>{statusLabels[row.status] ?? row.status} · {row.attempts} 次</span>
         {row.status==="unknown" && <div className="flex w-full flex-wrap items-center gap-2">
           <code className="text-xs break-all">{row.id}</code>
-          <Button size="sm" disabled={busy} onClick={()=>reconcile(row.id,"sent")}>核实已送达</Button>
-          <Button size="sm" disabled={busy} onClick={()=>reconcile(row.id,"failed")}>核实未送达</Button>
+          <Button size="sm" disabled={busy} onClick={()=>reconcile(row.id,"sent")}>核实已受理</Button>
+          <Button size="sm" disabled={busy} onClick={()=>reconcile(row.id,"failed")}>核实未受理</Button>
         </div>}
       </div>)}
     </Card>

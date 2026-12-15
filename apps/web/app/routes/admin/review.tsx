@@ -17,7 +17,7 @@ function downloadReview(rows: ReviewRow[], ruleVersion: string, generatedAt: str
   const snapshot = rows.map(({ id, title, summary, source, timeline, selected, category, firstParty, independent, composite, factId, url }) =>
     ({ id, title, summary, source, timeline, selected, category, firstParty, independent, composite, factId, exactUrl: url ? urlGroups.get(url) : undefined }));
   const labels = rows.filter(r => r.decision).map(({id,decision,reason,primaryId}) => ({
-    id, decision, reason, split:"provisional", event:primaryId ?? id,
+    id, decision, reason, split:"provisional", event:primaryId ?? id, primaryId:primaryId ?? undefined,
   }));
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob([JSON.stringify({ruleVersion,generatedAt,snapshot,labels})], { type:"application/json" }));
@@ -44,7 +44,8 @@ function Decision({ item, byId, blind }: { item: ReviewRow; byId: Map<string,Rev
   const [decision,setDecision] = useState<ReviewAction | "">("");
   const [reason,setReason] = useState("");
   const [primary,setPrimary]=useState(blind ? "" : item.primaryId ?? (item.action==="combine" ? item.related?.id ?? "" : ""));
-  const related = decision==="combine" ? byId.get(primary) :
+  const candidate = byId.get(primary);
+  const related = decision==="combine" ? (candidate?.primaryId ? undefined : candidate) :
     blind ? undefined : byId.get(item.primaryId ?? item.related?.id ?? "");
   const save = () => run("POST", "/api/admin/review/"+encodeURIComponent(item.id), {
     version:item.version, decision, reason, ...(decision==="combine" ? {relatedId:related?.id,relatedVersion:related?.version} : {}),
@@ -59,9 +60,12 @@ function Decision({ item, byId, blind }: { item: ReviewRow; byId: Map<string,Rev
       <Evidence item={item}/>
       {related && <div className="rounded-control bg-bg p-3"><div className="mb-2 text-xs font-medium text-ink-3">关联稿对照</div><Evidence item={related}/></div>}
     </div>
-    {!blind && <p className="mt-3 border-l-2 border-accent pl-3 text-sm text-ink-2">{item.reasons.join("。")}</p>}
+    {!blind && <p className="mt-3 border-l-2 border-accent pl-3 text-sm text-ink-2">
+      {item.related && item.related.id!==related?.id && <>系统对照稿《{item.related.title}》。 </>}
+      {item.reasons.join("。")}
+    </p>}
     {!blind && item.decision && item.reason && <p className="mt-3 text-sm font-medium">已标注 · {REVIEW_ACTION[item.decision]} · {REVIEW_REASON[item.reason]}</p>}
-    {decision==="combine" && <div className="mt-3 min-w-0"><Select aria-label="指定主稿" value={primary} onChange={e=>setPrimary(e.target.value)}>
+    {decision==="combine" && <div className="mt-3 min-w-0"><Select aria-label="指定主稿" value={related?.id ?? ""} onChange={e=>setPrimary(e.target.value)}>
       <option value="">选择同一事件的主稿</option>
       {[...byId.values()].filter(r=>r.id!==item.id && !r.primaryId).map(r=>
         <option key={r.id} value={r.id}>{r.source} · {r.title}</option>)}

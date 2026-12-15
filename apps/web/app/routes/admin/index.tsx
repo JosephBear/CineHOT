@@ -96,7 +96,8 @@ function Performance({ rows }: { rows: SourcePerformance[] | null }) {
   const [filter,setFilter] = useState("all");
   const shown = rows?.filter(r => (r.name+" "+r.id).toLowerCase().includes(search.trim().toLowerCase()) &&
     (filter==="all" || (filter==="disabled" ? !r.enabled : r.enabled &&
-      (filter==="failed" ? r.failed || r.detailFailures || r.bodyFailures || r.health==="failing" : !r.added))));
+      (filter==="failed" ? r.failed || r.detailFailures || r.bodyFailures || r.health==="failing"
+        : filter==="empty" ? r.emptyReads>0 : !r.added))));
   const rate = (n: number, failed: number) => n ? pct((n-failed)/n) : "暂无样本";
   return <section id="sources" className="scroll-mt-28 space-y-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -104,7 +105,7 @@ function Performance({ rows }: { rows: SourcePerformance[] | null }) {
       <div className="flex max-w-full flex-wrap gap-2 sm:[&>*]:w-auto">
         <Input aria-label="搜索信源" placeholder="信源名称或 ID" value={search} onChange={e=>setSearch(e.target.value)} />
         <Select aria-label="信源状态" value={filter} onChange={e=>setFilter(e.target.value)}>
-          <option value="all">全部信源</option><option value="failed">有失败</option><option value="quiet">无新增</option><option value="disabled">已停用</option>
+          <option value="all">全部信源</option><option value="failed">有失败</option><option value="empty">返回过空列表</option><option value="quiet">无新增</option><option value="disabled">已停用</option>
         </Select>
       </div>
     </div>
@@ -115,18 +116,19 @@ function Performance({ rows }: { rows: SourcePerformance[] | null }) {
         {key:"last",label:"最新成功 / 抓取",className:"whitespace-nowrap",render:r=><>{bj(r.lastOkAt)}<div className={note}>{bj(r.lastFetchAt)}</div></>},
         {key:"runs",label:"失败 / 抓取",align:"right",render:r=><span className={r.failed ? "text-hot" : ""}>{r.failed} / {r.runs}</span>},
         {key:"rate",label:"成功率",className:"whitespace-nowrap",align:"right",render:r=>rate(r.runs,r.failed)},
+        {key:"empty",label:"空列表 / 未变化",className:"whitespace-nowrap",align:"right",render:r=><><span className={r.emptyReads ? "text-hot" : ""}>{num(r.emptyReads)}</span> / {num(r.unchangedReads)}</>},
         {key:"prior",label:"上期成功率",className:"whitespace-nowrap",align:"right",render:r=>rate(r.previousRuns,r.previousFailed)},
         {key:"detail",label:"详情失败",align:"right",render:r=>num(r.detailFailures)},
         {key:"discoveries",label:"渠道发现",align:"right",render:r=>num(r.discoveries)},
         {key:"added",label:"来源新增",align:"right",render:r=>num(r.added)},
-        {key:"body",label:"正文失败",align:"right",render:r=>r.bodyExample ? <Link className={link} to={"/admin/content/"+r.bodyExample}>{r.bodyFailures}</Link> : r.bodyFailures},
+        {key:"body",label:"正文未确认",align:"right",render:r=>r.bodyExample ? <Link className={link} to={"/admin/content/"+r.bodyExample}>{r.bodyFailures}</Link> : r.bodyFailures},
         {key:"scored",label:"评分完成",align:"right",render:r=>num(r.scored)},
         {key:"listed",label:"公开",align:"right",render:r=>num(r.listed)},
         {key:"selected",label:"精选",align:"right",render:r=>num(r.selected)},
         {key:"selectionRate",label:"精选率",className:"whitespace-nowrap",align:"right",render:r=>r.selectionRate===null ? "暂无样本" : <span title={`已评分且精选 ${r.selectedScored} / 已评分 ${r.scored}`}>{pct(r.selectionRate)}</span>},
       ]}/>}
     </Card>
-    <p className={note}>抓取成功率排除跳过和预算暂停，上期为紧邻的等长窗口。渠道发现按信源和文章去重，其余结果按文章所属来源统计。正文失败指未能确认正文。精选率只在同批新增且当前修订已完成模型评分的文章中计算。</p>
+    <p className={note}>抓取成功率排除跳过和预算暂停，上期为紧邻的等长窗口。空列表指成功读取后解析出 0 条候选，未变化指上游返回 304。有候选但均为旧稿时也可能无新增。渠道发现按信源和文章去重，其余结果按文章所属来源统计。精选率只在同批新增且当前修订已完成模型评分的文章中计算。</p>
   </section>;
 }
 
@@ -137,11 +139,11 @@ function Costs({ r }: { r: AdminOverview }) {
   const rows = r.costs?.filter(c => (purpose==="all" || c.evaluation===(purpose==="eval")) &&
     (owner==="all" || (owner==="shared" ? !c.sourceId : c.sourceId===owner)) && (service==="all" || c.service===service));
   const names = new Map(r.sources?.map(s=>[s.id,s.name]));
-  const fields = ["actual","estimated","unknown","attempts","retries"] as const;
+  const fields = ["actual","estimated","unknown","missingPrice","attempts","retries"] as const;
   const totals = new Map<string, Pick<OverviewCost,typeof fields[number]>>();
   for (const row of rows ?? []) {
     const key = row.currency || "币种未知";
-    const sum = totals.get(key) ?? { actual:null, estimated:null, unknown:0, attempts:0, retries:0 };
+    const sum = totals.get(key) ?? { actual:null, estimated:null, unknown:0, missingPrice:0, attempts:0, retries:0 };
     for (const f of fields) if (row[f]!==null) sum[f]=(sum[f] ?? 0)+row[f];
     totals.set(key,sum);
   }
@@ -164,7 +166,8 @@ function Costs({ r }: { r: AdminOverview }) {
     </div>
     {[...totals].map(([currency,t])=><div key={currency} className="num flex flex-wrap gap-x-5 gap-y-1 text-[13px] text-ink-2">
       <strong>{currency}</strong><span>回传金额 {costText(t.actual)}</span><span>估算金额 {costText(t.estimated)}</span>
-      <span>无法估算 {t.unknown} 次</span><span>尝试 {num(t.attempts)} 次，含重试 {num(t.retries)} 次</span>
+      <span>无法估算 {num(t.unknown)} 次{t.unknown > 0 && `（缺单价 ${num(t.missingPrice)}，用量或金额信息不足 ${num(t.unknown-t.missingPrice)}）`}</span>
+      <span>尝试 {num(t.attempts)} 次，含重试 {num(t.retries)} 次</span>
     </div>)}
     <Card scrollable pad={false}>
       {rows ? <DataTable rows={rows} rowKey={c=>JSON.stringify([c.service,c.model,c.purpose,c.evaluation,c.sourceId,c.currency])} empty="没有符合条件的请求尝试" columns={[
@@ -177,9 +180,10 @@ function Costs({ r }: { r: AdminOverview }) {
         {key:"paid",label:"已回传",align:"right",render:c=>costText(c.actual)},
         {key:"estimated",label:"估算",align:"right",render:c=>costText(c.estimated)},
         {key:"unknown",label:"无法估算",align:"right",render:c=>num(c.unknown)},
+        {key:"missingPrice",label:"其中缺单价",align:"right",render:c=>num(c.missingPrice)},
       ]}/> : <Empty>费用暂不可用</Empty>}
     </Card>
-    <p className={note}>仅计实际发送尝试，复用回执不重复计费。优先采用回传金额，缺失时用已有估算或当前单价。金额按币种分列，最终费用以服务商账单为准。</p>
+    <p className={note}>仅计实际发送尝试，复用回执不重复计费。批量向量请求计入公共费用。优先采用回传金额，缺失时用已有估算或当前单价。缺单价时请核对服务和模型对应的价格。金额按币种分列，最终费用以服务商账单为准。</p>
     <div id="budget" className="scroll-mt-28">
       <Card title="实时请求预算" right={<Link to="/admin/settings" className={link}>预算设置</Link>} pad={false} scrollable>
         {r.budgets ? <DataTable rows={r.budgets} rowKey={b=>b.service} dense columns={[
@@ -238,7 +242,7 @@ function Storage({ r }: { r: AdminOverview }) {
       <Card title="告警邮件" right={<Link className={link} to="/admin/alerts">投递记录</Link>}>
         {mail ? <div className="flex flex-wrap gap-x-5 gap-y-2 text-[13px]">
           <span>{!mail.enabled ? "开关关闭" : !mail.configured ? "配置不完整" : "已启用"}</span>
-          <span>上次尝试 {bj(mail.lastAttemptAt)}</span><span>上次发出 {bj(mail.lastSentAt)}</span>
+          <span>上次尝试 {bj(mail.lastAttemptAt)}</span><span>上次中继受理 {bj(mail.lastSentAt)}</span>
           <span>排队 {mail.pending}</span><span>失败 {mail.failed}</span><span>待核实 {mail.unknown}</span>
           {mail.mutedUntil && <span>静默至 {bj(mail.mutedUntil)}</span>}
         </div> : <Empty>投递状态暂不可用</Empty>}

@@ -9,13 +9,13 @@ import { parseRelationGoldJsonl, type RelationGoldRow } from "./eval-relations-c
 
 const date = z.string().refine(t=>Number.isFinite(Date.parse(t)));
 const record = z.object({
-  id: z.string().min(1), title:z.string().min(1), summary:z.string().nullable(), category:z.string().nullable(),
+  id: z.string().trim().min(1), title:z.string().min(1), summary:z.string().nullable(), category:z.string().nullable(),
   source:z.union([z.string(),z.object({name:z.string()}).transform(s=>s.name)]), firstParty:z.boolean().default(false),
   selected:z.boolean(), publishedAt:date.nullish(),discoveredAt:date.nullish(),timeline:date.optional(),
   independent:z.boolean().optional(), composite:z.boolean().optional(),factId:z.string().nullish(),exactUrl:z.string().optional(),
 }).transform(x=>({...x,timeline:date.parse(x.timeline??x.discoveredAt??x.publishedAt)}));
 const annotation=z.object({
-  id:z.string().min(1), event:z.string().min(1).optional(),
+  id:z.string().trim().min(1), event:z.string().trim().min(1).optional(), primaryId:z.string().trim().min(1).optional(),
   decision:z.enum(["read","brief","verify","combine","normal","uncertain"]),
   split:z.enum(["development","holdout","provisional"]).default("provisional"),
 });
@@ -28,9 +28,21 @@ export function replaySelection(raw: unknown, labels: unknown, split: "developme
   const byId=new Map(annotations.map(x=>[x.id,x]));
   if(byId.size!==annotations.length) throw Error("duplicate decision");
   const events=new Map<string,string>();
+  const primaryEvents=new Map<string,string>();
   for(const label of annotations){
     if(!articles.has(label.id)) throw Error("decision outside snapshot");
     if(label.split!=="provisional" && !label.event)throw Error("split requires event id");
+    if(label.primaryId){
+      const primary=byId.get(label.primaryId);
+      if(label.decision!=="combine" || label.id===label.primaryId || !articles.has(label.primaryId) || primary?.decision==="combine"
+          || (!primary && label.split!=="provisional"))
+        throw Error("invalid primary report");
+      const event=label.event ?? label.primaryId;
+      if((primary && (primary.split!==label.split || (primary.event && primary.event!==event))) ||
+          (primaryEvents.has(label.primaryId) && primaryEvents.get(label.primaryId)!==event))
+        throw Error("inconsistent primary report event");
+      primaryEvents.set(label.primaryId,event);
+    }
     if(!label.event)continue;
     if(events.has(label.event) && events.get(label.event)!==label.split)throw Error("event crosses splits");
     events.set(label.event,label.split);
@@ -47,16 +59,18 @@ export function replaySelection(raw: unknown, labels: unknown, split: "developme
   const judged = results.filter(x=>x.gold!==null);
   const measure=(side:"before"|"after")=>judged.length ? binaryMetrics(judged.map(x=>({gold:x.gold!,predicted:x[side]}))) : null;
   function redundant(side:"before"|"after"){
-    const selected=judged.filter(x=>x[side]);
+    // Coverage depends on visible event members, even when their binary label is undecided.
+    const selected=results.filter(x=>x[side]);
     // Only explicit repeated reports with another visible card in their annotated event are redundant.
     const groups=new Map<string,{total:number;repeats:number}>();
     for(const row of selected) {
-      const label=byId.get(row.id)!;
-      if(!label.event)continue;
-      const group=groups.get(label.event) ?? {total:0,repeats:0};
+      const label=byId.get(row.id);
+      const event=label?.event ?? label?.primaryId ?? primaryEvents.get(row.id);
+      if(!event)continue;
+      const group=groups.get(event) ?? {total:0,repeats:0};
       group.total++;
-      if(label.decision==="combine")group.repeats++;
-      groups.set(label.event,group);
+      if(label?.decision==="combine")group.repeats++;
+      groups.set(event,group);
     }
     const covered=[...groups.values()].reduce((n,g)=>n+g.total,0);
     const extra=[...groups.values()].reduce((n,g)=>n+Math.min(g.total-1,g.repeats),0);

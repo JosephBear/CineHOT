@@ -53,9 +53,13 @@ test("十个信源按窗口去重，预算暂停不计为失败，精选率按�
     ('ops-1', 'ok', ${ago(27)}, null, null),
     ('ops-1', 'skipped', ${ago(3)}, null, null),
     ('ops-2', 'ok', ${ago(2)}, null, null),
+    ('ops-2', 'ok', ${ago(1)}, null, '{"notModified":true,"httpStatus":304}'),
+    ('ops-8', 'ok', ${ago(3)}, null, '{"httpStatus":304}'),
     ('ops-3', 'failed', ${ago(2)}, 'timeout', null),
     ('ops-5', 'ok', ${ago(8 * 24)}, null, null),
     ('ops-6', 'ok', ${now}, null, null)`;
+  await sql`INSERT INTO fetch_runs(source_id,status,started_at,found_count,new_count)
+    VALUES ('ops-9','ok',${ago(1)},8,0)`;
   await article("accepted");
   await article("unread");
   await article("not-selected");
@@ -76,6 +80,11 @@ test("十个信源按窗口去重，预算暂停不计为失败，精选率按�
   assert.deepEqual([s.discoveries,s.added,s.bodyFailures,s.scored,s.listed,s.selected,s.selectedScored], [3,3,1,2,2,1,1]);
   assert.equal(s.selectionRate, 0.5);
   assert.equal(by(2).added, 0);
+  assert.deepEqual([by(2).emptyReads,by(2).unchangedReads],[1,1]);
+  assert.deepEqual([by(8).emptyReads,by(8).unchangedReads],[0,1]);
+  assert.equal(by(9).emptyReads,0,"a populated listing may have no new material");
+  assert.equal(by(3).emptyReads,0,"transport errors are tracked separately");
+  assert.equal(by(6).emptyReads,0,"outside the window");
   assert.equal(by(2).selectionRate, null);
   assert.equal(by(3).failed, 1);
   assert.equal(by(4).enabled, false);
@@ -113,11 +122,33 @@ test("每次实际请求只计一次，保留不同币种、重试、评测和�
   assert.doesNotMatch(JSON.stringify(costs), /SECRET/);
   const cny = costs.find(c => c.currency === 'CNY')!;
   assert.deepEqual([cny.estimated,cny.actual,cny.unknown,cny.attempts,cny.sourceId], [0.1219,null,1,3,'ops-8']);
+  assert.equal(cny.missingPrice, 0, "a failed call without usage cannot be fixed by adding prices");
   assert.equal(costs.find(c => c.currency === 'USD' && !c.evaluation)!.actual, 0.5);
   const evaluation = costs.find(c => c.evaluation)!;
   assert.deepEqual([evaluation.estimated,evaluation.sourceId], [0.25,null]);
   const budget = (await overviewBudgets(now)).find(b => b.service === 'test-cost')!;
   assert.deepEqual([budget.minute,budget.hour,budget.day], [0,2,1]);
+});
+
+test("向量调用按输入估价，批量请求不归给首篇，费用窗口含起点不含终点", async () => {
+  const { overviewCosts } = await import("@aihot/backend/admin/overview-metrics");
+  await article("vector-first", "ops-9");
+  await sql`INSERT INTO service_prices (service,model,currency,input_per_mtok)
+    VALUES ('vectors','','CNY',2), ('vectors','tiny','USD',1)`;
+  await sql`WITH requests AS (
+    INSERT INTO receipts (logical_key,service,purpose,subject,status,request)
+    SELECT 'vector-'||i, 'vectors', 'embedding', 'article:vector-first', 'completed', jsonb_build_object('count',i)
+    FROM generate_series(1,2) i RETURNING id,request
+  ) INSERT INTO receipt_attempts (receipt_id,attempt,service,model,status,started_at,usage)
+    SELECT id,n,'vectors',CASE WHEN request->>'count'='1' THEN 'tiny' ELSE 'large' END,'received',
+      CASE n WHEN 1 THEN ${ago(24)}::timestamptz ELSE ${now}::timestamptz END,
+      '{"prompt_tokens":1200,"total_tokens":1200}' FROM requests CROSS JOIN generate_series(1,2) n`;
+  const rows = (await overviewCosts(1, now)).filter(c => c.service === "vectors");
+  const single = rows.find(c => c.model === "tiny")!;
+  const batch = rows.find(c => c.model === "large")!;
+  assert.equal(single.retries + batch.retries, 0, "the attempts at the exclusive cutoff are retries");
+  assert.deepEqual([single.sourceId, single.attempts, single.estimated, single.currency], ["ops-9", 1, 0.0012, "USD"]);
+  assert.deepEqual([batch.sourceId, batch.attempts, batch.estimated, batch.currency], [null, 1, 0.0024, "CNY"]);
 });
 
 test("后台容量按小时覆盖，拒绝符号链接，不泄露路径，旧备份与非缓存文件不会列入清理", async () => {
@@ -293,7 +324,25 @@ test("明确标注的评分金标样本单列为评测，缺价次数保留，�
     SELECT id,1,'unpriced','other','received',${ago(1)},'{"prompt_tokens":1200,"completion_tokens":50}' FROM eval`;
   const result = (await overviewCosts(1,now)).find(c=>c.service==="unpriced")!;
   assert.deepEqual([result.evaluation,result.unknown,result.estimated,result.currency],[true,1,null,null]);
+  assert.equal(result.missingPrice,1);
   assert.doesNotMatch(JSON.stringify(result),/DO_NOT_RETURN|gold-case01/);
+});
+
+test("费用缺价只计用量完整但缺必要单价的尝试，保留异常用量供核对", async () => {
+  const { overviewCosts } = await import("@aihot/backend/admin/overview-metrics");
+  await sql`INSERT INTO service_prices (service,model,currency,input_per_mtok) VALUES ('partial','','CNY',2)`;
+  await sql`WITH request AS (INSERT INTO receipts (logical_key,service,purpose,status)
+    VALUES ('partial-price','partial','score_article','completed') RETURNING id)
+    INSERT INTO receipt_attempts (receipt_id,attempt,service,status,started_at,usage)
+    SELECT id,n,'partial','received',${ago(1)},usage::jsonb FROM request CROSS JOIN (VALUES
+      (1,'{"prompt_tokens":100,"completion_tokens":2}'),
+      (2,'{"prompt_tokens":100,"completion_tokens":0}'),
+      (3,'{"prompt_tokens":100}'),
+      (4,'{"prompt_tokens":100,"completion_tokens":1,"prompt_cache_hit_tokens":101}'),
+      (5,'{"prompt_tokens":100,"completion_tokens":1,"prompt_cache_hit_tokens":"bad"}')
+    ) sample(n,usage)`;
+  const row = (await overviewCosts(1,now)).find(c=>c.service==="partial")!;
+  assert.deepEqual([row.attempts,row.estimated,row.unknown,row.missingPrice],[5,0.0002,4,1]);
 });
 
 test("抓取成功时间晚于同次入库时间时，不会误报无新增", async () => {

@@ -1,3 +1,5 @@
+import type { BeforeJson } from "@aihot/contracts/admin";
+import type { OverviewBudget } from "@aihot/contracts/admin-overview";
 import { release } from "../config.ts";
 import { one, sql } from "../db.ts";
 import { awaitingRelease, budgetMessage } from "../providers/receipts.ts";
@@ -10,6 +12,18 @@ export function observe<T>(section: string, result: Promise<T>) {
     console.warn(JSON.stringify({ level: "warn", msg: "overview section unavailable", section }));
     return null;
   });
+}
+
+/** Both the overview and alerts use the live-request circuit breaker's windows. A reset affects only the day. */
+export async function overviewBudgets(now: Date) {
+  return sql<BeforeJson<OverviewBudget>[]>`
+    SELECT b.service, b.per_minute AS "perMinute", b.per_hour AS "perHour", b.per_day AS "perDay", b.daily_reset_at AS "resetAt",
+      count(a.id) FILTER (WHERE a.started_at > ${new Date(now.getTime()-60_000)}) AS minute,
+      count(a.id) FILTER (WHERE a.started_at > ${new Date(now.getTime()-3600_000)}) AS hour,
+      count(a.id) FILTER (WHERE a.started_at > coalesce(b.daily_reset_at, '-infinity'::timestamptz)) AS day
+    FROM budgets b LEFT JOIN receipt_attempts a ON a.service=b.service AND a.origin='live'
+      AND a.started_at > ${new Date(now.getTime()-86_400_000)} AND a.started_at <= ${now}
+    GROUP BY b.service ORDER BY day DESC, b.service`;
 }
 
 type Point = { id: string; at: Date };

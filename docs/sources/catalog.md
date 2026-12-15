@@ -1,5 +1,29 @@
 # CineHOT 信源配置与验收
 
+## 2026-12-16 采集入口调整
+
+新安装的 [industry/sources.json](../../industry/sources.json) 包含 92 条配置，其中 RSS 65 条，网页列表 17 条，JSON 列表 10 条。已有站点以后台为准。更新前先备份原配置，预览地址、标题和发布时间，核对来源归属，再编辑原 ID。若换地址会带来大量旧稿，可按上次正常采集日期设置 `publishedAfter`。重新执行 seed 只添加缺少的 ID。
+
+| 现有 ID | 读取入口 | 范围与核对方法 |
+|---|---|---|
+| `web-anthropic-news` | [Anthropic](https://www.anthropic.com/news) | 按新闻卡片提取标题和日期，仍需审核与影视的关系 |
+| `web-shengshu-news` | [生数科技](https://www.genspi.com/zh/news/) | 中文新闻卡片，按北京时间解析 |
+| `web-siff-news` | [上海国际电影节](https://www.siff.com/list?cid=import-37&pageNum=1&pageSize=15) | 取新闻列表内的带日期文章，排除栏目链接 |
+| `web-dji-news` | [DJI](https://www.dji.com/media-center/announcements) | 全球公告，部分为英文 |
+| `rss-cooke` | [Cooke 新闻与活动](https://cookeoptics.com/news-and-events/feed/) | 官方专栏包含摄影案例和活动，原通用订阅返回空白 |
+| `rss-thr-tech` | [THR 人工智能](https://www.hollywoodreporter.com/t/artificial-intelligence/feed/) | 技术频道旧订阅为空，现覆盖 AI 专题，范围较窄 |
+| `rss-midjourney` | [Midjourney 公开帮助中心](https://docs.midjourney.com/api/v2/help_center/en-us/articles.json?sort_by=created_at&sort_order=desc&per_page=20) | 类型改为 `json_list`，限公开新文档。按创建日期取新，排除草稿和账户类信息。没有覆盖登录后的产品动态 |
+| `rss-awn` | [AWN 新闻索引](https://news.google.com/rss/search?q=site:www.awn.com/news/+when:3d&hl=en-US&gl=US&ceid=US:en) | 仅检索最近三天，排除招聘等噪声 |
+| `rss-autodesk-flow` | [Autodesk 影视专栏索引](https://news.google.com/rss/search?q=site:www.autodesk.com/blogs/media-and-entertainment/+-intitle:Archives+-intitle:Author+-intitle:Page+when:30d&hl=en-US&gl=US&ceid=US:en) | 类型改为 `rss`，检索最近 30 天，排除作者、存档、分页等目录 |
+
+**检查替代入口**　在运营总览同时看“空列表 / 未变化”、来源新增和正文未确认。只有 HTTP 304 表示上游声明内容未变。返回过空列表时应取新响应预览，核查是否改版、关闭频道或窗口内没有文章。
+
+单一站点的 Google 新闻检索会核对索引注明的出版方域名、文章链接和日期，整批条目无法核实时报告失败。中转页不提取正文，标为未确认，编辑复核时先回到出版方。这些规则也适用于 ASC 索引。索引可能有延迟或遗漏。
+
+## 历史配置与验收记录
+
+以下各节保留当时的入口与数量。相同 ID 的最新规则请查看上表和当前配置文件。
+
 CineHOT 第一阶段沿用电影摄影分类和文本资讯引擎。项目名称为 CineHOT，页面站名为“电影动态”；公开 MCP 前缀保持 `cinemahot`，抓取 User-Agent 为 `CineHOTBot/1.0`。
 
 2026-10-14 保留当前 12 个 RSS，新增 ARRI Newsroom、Blackmagic Design、Wandering DP、Team Deakins 和影视工业网，共 17 个配置来源。ARRI 和 Blackmagic 是 T1 官方来源；新增创作者与媒体暂按 T2 评价。首次回灌上限均为 8 条；站内与订阅全文权限均关闭。播客条目只使用公开介绍，不代表已经转写或听过音频。

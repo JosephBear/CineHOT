@@ -3,11 +3,13 @@ import { DECISIONS, evaluateQueue, REVIEW_VERSION, type EditorialItem } from "@a
 import { REASONS, REVIEW_REASON, type ReviewQueue, type ReviewReason, type ReviewRow } from "@aihot/contracts/review";
 import { sql, type Db } from "../db.ts";
 import { audit, Conflict } from "../audit.ts";
-import { compositeCondition, listedCondition, selectedCondition } from "../publication/scope.ts";
-import { isIndependentSelectedSource } from "../publication/rules.ts";
+import { compositeCondition, listedCondition, ownFactEvidenceCondition, selectedCondition } from "../publication/scope.ts";
+import { isIndependentSelectedSource, publicSourceName } from "../publication/rules.ts";
 import { sha256, stableJson } from "../lib/ids.ts";
 
 const LIMIT = 300;
+// Keep the existing evidence format stable. A rules update invalidates only changed suggestions or inputs.
+const EVIDENCE_FORMAT = "cinehot-review-3";
 const inputSchema = z.object({
   version: z.string().length(64), decision: z.enum(DECISIONS),
   reason: z.enum(Object.keys(REVIEW_REASON) as ReviewReason[]), relatedId: z.string().min(1).max(80).optional(),
@@ -32,7 +34,8 @@ type Input = EditorialItem & {
 async function windowRows(db: Db, now: Date) {
   const items = await db<Input[]>`
     SELECT p.article_id AS id, p.title, p.summary, p.category, s.name AS source, p.source_id AS "sourceId", p.url,
-      p.sort_at AS timeline, p.score::float8 AS score, p.revision, p.fact_id::text AS "factId",
+      p.sort_at AS timeline, p.score::float8 AS score, p.revision,
+      CASE WHEN ${ownFactEvidenceCondition()} THEN p.fact_id::text END AS "factId",
       (s.tier='T1') AS "firstParty", (${selectedCondition(now)}) IS TRUE AS selected, ${compositeCondition()} AS composite,
       (a.body_status='ok' AND coalesce(a.body_text,'') <> '') AS "originalAvailable",
       er.decision, er.reason, er.evidence, er.revision AS reviewed, er.related_id AS "primaryId"
@@ -46,22 +49,31 @@ async function windowRows(db: Db, now: Date) {
   }));
   const hashes = new Map(prepared.map(item=>[item.id,sha256(stableJson(item))]));
   const suggestions = evaluateQueue(prepared);
-  return items.map((item,i)=>{
+  const batch = items.map((item,i)=>{
     const suggestion = suggestions[i]!;
-    const evidence = sha256(stableJson([REVIEW_VERSION,hashes.get(item.id),suggestion,
+    const evidence = sha256(stableJson([EVIDENCE_FORMAT,hashes.get(item.id),suggestion,
       suggestion.related && hashes.get(suggestion.related.id)]));
     const saved = item.primaryId ? sha256(evidence + ":" + hashes.get(item.primaryId)) : evidence;
     const current = item.evidence===saved && (item.decision!=="combine" || !!item.primaryId);
     const row: ReviewRow = {
-      ...suggestion, title:item.title, summary:item.summary, source:item.source, category:item.category, url:original(item.url),
+      ...suggestion, title:item.title, summary:item.summary, source:publicSourceName(item.source), category:item.category, url:original(item.url),
       timeline:prepared[i]!.timeline, score:item.score, selected:item.selected, originalAvailable:item.originalAvailable,
       firstParty:item.firstParty, independent:prepared[i]!.independent, composite:!!item.composite, factId:item.factId ?? null,
       primaryId:current ? item.primaryId : null,
       decision: current ? item.decision : null, reason: current ? item.reason : null,
-      version: sha256(evidence + ":" + (item.reviewed ?? 0)),
+      // The editor can choose a different primary than the suggestion, or one with no suggestion.
+      version: sha256(saved + ":" + (item.reviewed ?? 0)),
     };
     return {row,evidence,hash:hashes.get(item.id)!};
   });
+  // While a report was outside the window, its primary may itself have been merged.
+  const merged = new Map(batch.filter(x=>x.row.primaryId).map(x=>[x.row.id,x.row.version]));
+  for (const {row} of batch) {
+    if (!row.primaryId || !merged.has(row.primaryId)) continue;
+    row.version = sha256(row.version + ":" + merged.get(row.primaryId));
+    row.primaryId = row.decision = row.reason = null;
+  }
+  return batch;
 }
 
 export async function listReviews(now = new Date()): Promise<ReviewQueue> {
@@ -87,7 +99,7 @@ export async function recordReview(id: string, input: unknown, actor: string) {
       ON CONFLICT(article_id) DO UPDATE SET evidence=excluded.evidence, decision=excluded.decision, reason=excluded.reason,
         related_id=excluded.related_id, revision=editorial_reviews.revision+1, reviewed_at=now()`;
     await audit(actor, "editorial.review", "content:"+id, REVIEW_REASON[v.reason],
-      {decision: row.decision,reason:row.reason}, {decision:v.decision, reason:v.reason, relatedId:v.relatedId ?? null,rule:REVIEW_VERSION}, {db:tx});
+      {decision: row.decision,reason:row.reason,relatedId:row.primaryId}, {decision:v.decision, reason:v.reason, relatedId:v.relatedId ?? null,rule:REVIEW_VERSION}, {db:tx});
     return { id, decision:v.decision };
   }).catch((error: unknown)=>{
     if (error instanceof Error && "code" in error && error.code==="55P03") throw new Conflict("正在更新稿件，请刷新后重试");

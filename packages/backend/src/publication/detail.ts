@@ -9,7 +9,7 @@ import { proxyBodyImages } from "../media/imgproxy.ts";
 import { textToHtml } from "../content/sanitize.ts";
 import { xArticleBody } from "../content/posts.ts";
 import { eventPageCondition, exportTranslation, isChineseBody, ITEM_COLUMNS, ITEM_FROM, seatHolders, showsPost, thinPageCondition, toItemSummary, xView, type ItemRow } from "./items.ts";
-import { evidenceCondition, listedCondition } from "./scope.ts";
+import { evidenceCondition, listedCondition, releasedCondition } from "./scope.ts";
 import { itemUrl, siteUrl } from "./links.ts";
 import { hasItemPage, publicSourceName } from "./rules.ts";
 import { tagTopics, topicLinks, topicMembership } from "./topics.ts";
@@ -55,7 +55,7 @@ async function loadRow(id: string, now = new Date()): Promise<DetailRow | null> 
       a.body_html, a.body_text, a.body_status, a.cover, tr.body_html AS tr_html, tr.complete AS tr_complete,
       ${topicMembership()} AS topics, ${thinPageCondition()} AS thin, ${eventPageCondition(now)} AS event_page
     ${ITEM_FROM}
-    WHERE p.article_id = ${id}`;
+    WHERE p.article_id = ${id} AND ${releasedCondition(now)}`;
   return row ?? null;
 }
 
@@ -85,7 +85,7 @@ function readingBody(
 /**
  * Public detail (rules.hasItemPage) in one language, Chinese unless the original is asked for: items the
  * lists leave out (low relevance, merged duplicates, no Chinese summary yet) keep a noindex page;
- * withdrawn and hot_signal items are a 404.
+ * unreleased selections, withdrawn and hot_signal items are a 404.
  */
 export async function loadItemDetail(id: string, language: "zh" | "original" = "zh", now = new Date()): Promise<DetailResult> {
   const row = await loadRow(id, now);

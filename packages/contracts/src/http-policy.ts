@@ -230,5 +230,5 @@ export function isApiOwned(pathname: string): boolean {
  * (ModulePage.gray, mounted under /preview/) that only people on the preview list see.
  */
 export function isPrivatePage(pathname: string): boolean {
-  return /^\/(?:admin|preview)(?:\/|$)/i.test(pathname);
+  return /^\/+(?:admin|preview)(?:\/|\.data$|$)/i.test(pathname);
 }

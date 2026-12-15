@@ -22,6 +22,7 @@ test("private review hides hints, permits an independent choice of primary repor
       for await(const chunk of req)body+=chunk;
       write={...JSON.parse(body),csrf:req.headers["x-csrf-token"]};
       Object.assign(rows[0]!,{primaryId:"other",decision:"combine",reason:"duplicate"});
+      Object.assign(rows[1]!,{action:"combine",related:{id:"news",title:rows[0]!.title,kind:"repeat"}});
       return {id:"news"};
     }
   });
@@ -49,12 +50,19 @@ test("private review hides hints, permits an independent choice of primary repor
     await page.getByLabel("隐藏模型分数与建议").uncheck();
     await page.getByLabel("审核队列").selectOption("done");
     await expect(page.getByText("另一份测试记录")).toBeVisible();
+    await expect(page.getByText(/系统对照稿《摄影机发布》/)).toBeVisible();
     const download=page.waitForEvent("download");
     await page.getByRole("button",{name:"导出本批与标注"}).click();
     const text=await new Response(await (await download).createReadStream() as unknown as BodyInit).text();
     const batch=JSON.parse(text);
     assert.equal(batch.snapshot.length,3);
-    assert.deepEqual(batch.labels,[{id:"news",decision:"combine",reason:"duplicate",event:"other",split:"provisional"}]);
+    assert.deepEqual(batch.labels,[{id:"news",decision:"combine",reason:"duplicate",event:"other",primaryId:"other",split:"provisional"}]);
     assert.doesNotMatch(text,/fixture-review-token|核对样机|originalAvailable|example\.org/);
+    await page.getByLabel("审核队列").selectOption("pending");
+    await page.getByLabel("搜索待审稿").fill("摄影机发布");
+    await page.getByLabel("审核决定").selectOption("combine");
+    await page.getByLabel("决定依据").selectOption("duplicate");
+    await expect(page.getByLabel("指定主稿")).toHaveValue("");
+    await expect(page.getByRole("button",{name:"保存标注"})).toBeDisabled();
   }finally{await browser.close();await web.stop();}
 });

@@ -1,4 +1,4 @@
-import { Reply, stub } from "./setup.ts";
+import { gate, Reply, stub } from "./setup.ts";
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
 import { closeDb, sql } from "@aihot/backend/db";
@@ -8,8 +8,10 @@ import { checkWorkerHeartbeat } from "@aihot/backend/operations/watch";
 
 const messages: { to: string; subject: string; text: string; id: string }[] = [];
 let response: unknown;
+let onMessage: (() => void) | undefined;
 const relay = await stub((_n, req) => {
   messages.push(JSON.parse(req.body));
+  onMessage?.();
   return response;
 });
 
@@ -131,10 +133,29 @@ test("daily live attempts warn at 80%, escalate once and clear after a reset, ig
   await sql`UPDATE receipt_attempts SET origin = 'live' WHERE receipt_id=${id}`;
   await checkAlerts(now + 20 * minute);
   assert.match(messages[1].subject, /升级/);
-  await sql`UPDATE budgets SET daily_reset_at=now() WHERE service=${service}`;
+  await sql`UPDATE budgets SET per_hour=0 WHERE service=${service}`;
+  await checkAlerts(now + 25 * minute);
+  assert.equal(messages.length, 2, "pausing cannot prove that capacity has recovered");
+  await sql`UPDATE budgets SET per_hour=100, daily_reset_at=now() WHERE service=${service}`;
   await checkAlerts(now + 30 * minute);
   assert.match(messages[2].subject, /恢复/);
   await sql`DELETE FROM budgets WHERE service=${service}`;
+});
+
+test("the last live call rolling out of a budget window can confirm recovery", async () => {
+  const { businessMail } = await import("@aihot/backend/operations/alert-signals");
+  const t = Date.now();
+  process.env.ALERT_THRESHOLDS_ENABLED = "true";
+  await sql`INSERT INTO budgets(service,per_minute,per_hour,per_day) VALUES ('window-mail',100,100,1)`;
+  await sql`WITH request AS (INSERT INTO receipts (logical_key, service, purpose, status)
+    VALUES ('time-window','window-mail','test','failed') RETURNING id)
+    INSERT INTO receipt_attempts(receipt_id,attempt,service,status,started_at)
+    SELECT id,1,'window-mail','failed',${new Date(t)} FROM request`;
+  await businessMail([],t);
+  await businessMail([],t+1440*minute);
+  assert.equal(messages.length,2);
+  assert.match(messages[1].subject,/恢复/);
+  await sql`DELETE FROM budgets WHERE service='window-mail'`;
 });
 
 test("expired maintenance resumes a live issue, rejected deliveries back off and stop after three attempts", async () => {
@@ -168,12 +189,38 @@ test("missing and stale disk samples do not clear incidents, the trend escalates
   await checkDiskSpace(sample(19, 2), now + minute);
   await checkDiskSpace(null, now + 2 * minute);
   await checkDiskSpace(sample(90, 10, -130), now + 3 * minute);
+  await checkDiskSpace(sample(90, 10, 45), now + 3 * minute);
   await checkDiskSpace(sample(9, null), now + 4 * minute);
   assert.equal(messages.length, 2);
   assert.match(messages[1].subject, /升级/);
   assert.doesNotMatch(JSON.stringify(messages.map(m => m.text)), /private|example\.test/);
   await checkDiskSpace(sample(21, null), now + 5 * minute);
   assert.match(messages[2].subject, /恢复/);
+});
+
+test("a missing disk sample still exposes an interrupted send for reconciliation without declaring recovery", async () => {
+  const { checkDiskSpace } = await import("@aihot/backend/operations/alert-signals");
+  const { readAlertMailStatus, readAlertMailHistory } = await import("@aihot/backend/operations/alert-mail");
+  const t = Date.now();
+  const sample = { sampledAt:new Date(t).toISOString(),disks:[{id:"test",totalBytes:100,freeBytes:5,daysLeft:null}] };
+  const started = gate();
+  const finish = gate<{ accepted:boolean }>();
+  onMessage = () => started.open();
+  response = finish.promise;
+  const pending = checkDiskSpace(sample, t);
+  try {
+    await started.promise;
+    await checkDiskSpace(null, t + 3 * minute);
+    assert.equal((await readAlertMailStatus()).unknown, 1);
+  } finally {
+    onMessage = undefined;
+    finish.open({ accepted:true });
+    await pending;
+  }
+  const [delivery] = await readAlertMailHistory();
+  assert.equal(delivery.status,"unknown");
+  assert.equal(delivery.recoveredAt,null);
+  assert.equal(messages.length,1);
 });
 
 test("a slow source with successful fetches stays quiet until the public list lags behind actual input", async () => {

@@ -18,6 +18,8 @@ export interface SourcePerformance {
   nextFetchAt: Timestamp | null;
   runs: number;
   failed: number;
+  emptyReads: number;
+  unchangedReads: number;
   previousRuns: number;
   previousFailed: number;
   detailFailures: number;
@@ -45,6 +47,8 @@ export interface OverviewCost {
   actual: number | null;
   estimated: number | null;
   unknown: number;
+  /** Unknown attempts with usable token counts but no applicable price. */
+  missingPrice: number;
 }
 
 export interface OverviewBudget {

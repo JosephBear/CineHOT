@@ -1,5 +1,5 @@
 # CineHOT 校园镜像：校园服务器不运行程序和数据库，只把校内访问转发到 Oracle 主站并缓存公开页面；
-# 主站暂时连不上时继续提供缓存的旧页面。后台和登录路径与主站一样不对外。详见 docs/deployment/campus.md。
+# 只复用主站允许且未过期的公开响应。后台和登录路径与主站一样不对外。详见 docs/deployment/campus.md。
 # 替换监听端口、访问名单（192.0.2.0/24 只是文档示例）和主站地址后放进 /etc/nginx/conf.d/。
 proxy_cache_path /var/cache/nginx/cinehot levels=1:2 keys_zone=cinehot:20m max_size=2g inactive=7d use_temp_path=off;
 
@@ -9,26 +9,30 @@ server {
     allow 192.0.2.0/24;
     deny all;
 
-    # 后台与登录只经 SSH 隧道在 VPS 上使用。
-    location ~ ^/(admin|api/admin|api/auth)(/|$) { return 404; }
+    # 后台只经主站 SSH 隧道访问。前端路由不区分大小写，导航还会请求 /admin.data。
+    location ~* ^/+(admin|preview|api/+admin|api/+auth)(/|[.]data$|$) { return 404; }
 
     location / {
         proxy_pass https://cinehot.bear.opik.net;
         proxy_ssl_server_name on;
         proxy_ssl_verify on;
-        proxy_ssl_trusted_certificate /etc/pki/tls/certs/ca-bundle.crt;
+        # Ubuntu / Debian. Check the distribution's CA bundle before enabling.
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+        proxy_ssl_verify_depth 3;
         proxy_set_header Host cinehot.bear.opik.net;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        proxy_set_header X-CSRF-Token "";
+        proxy_hide_header Set-Cookie;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
 
-        # 公开内容对所有人都一样：页面最多旧 5 分钟；主站出错或连不上时用缓存的旧页面顶上。
+        # 旧模板忽略了禁止缓存的响应头，用新缓存键隔离原有条目。
         proxy_cache cinehot;
+        proxy_cache_key "cinehot-public-v2:$scheme$proxy_host$request_uri";
         proxy_cache_methods GET HEAD;
-        proxy_ignore_headers Cache-Control Expires Set-Cookie;
-        proxy_cache_valid 200 301 404 5m;
-        proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504;
-        proxy_cache_background_update on;
+        proxy_cache_use_stale off;
         proxy_cache_lock on;
         add_header X-Mirror-Cache $upstream_cache_status always;
     }

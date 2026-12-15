@@ -99,11 +99,15 @@ test('daily, weekly and monthly citations share the public list release boundary
       const pending = await citation(`Not released ${kind}`);
       const visible = await citation(`Released ${kind}`);
       await sql`UPDATE publications SET visible_after = '2100-01-01' WHERE article_id = ${pending.itemId}`;
-      await issue(kind, key, { leadItemId: pending.itemId, highlights: [visible.itemId], ...(kind === 'daily'
-        ? { lead: { title: pending.title, leadParagraph: pending.summary }, sections: [{ label: 'News', items: [pending, visible] }] }
+      await issue(kind, key, { leadItemId: pending.itemId, highlights: [pending.itemId, visible.itemId], ...(kind === 'daily'
+        ? { lead: { title: pending.title, leadParagraph: pending.summary }, flashes: [pending],
+          sections: [{ label: 'News', items: [pending, { ...visible, related: [pending] }] }] }
         : { themes: [{ heading: 'News', storyRefs: [pending, visible] }] }) });
       const site = (await loadReport(kind, key))!;
       assert.equal(site.sections[0]!.items[0]!.available, false, 'website marks the unavailable citation');
+      for (const field of [pending.title, pending.itemId, pending.sourceUrl]) {
+        assert.ok(!JSON.stringify(site).includes(field), 'website hides the identity of a scheduled citation');
+      }
       const detail = kind === 'daily' ? (await v1Daily(key))!.report : (await v1Period(kind, key))!.report;
       assert.ok(!JSON.stringify(detail).includes(pending.title), 'v1 omits unreleased citations and replaces the headline');
       const feed = (await feedIssues(kind, 30)).find((r) => r.key === key)!;
@@ -111,6 +115,13 @@ test('daily, weekly and monthly citations share the public list release boundary
       const agent = await app.inject({ method: 'GET', url: `/api/v1/agent/${kind}/${key}` });
       assert.equal(agent.statusCode, 200);
       assert.ok(!agent.body.includes(pending.title), 'Agent follows the same scope');
+      await sql`UPDATE publications SET visible_after = ${generatedAt} WHERE article_id = ${pending.itemId}`;
+      assert.equal((await loadReport(kind, key))!.leadItemId, pending.itemId, 'the citation can lead after release');
+      await sql`UPDATE publications SET visibility = 'withdrawn' WHERE article_id = ${pending.itemId}`;
+      const withdrawn = (await loadReport(kind, key))!.sections[0]!.items[0]!;
+      assert.equal(withdrawn.available, false);
+      assert.equal(withdrawn.title, pending.title, 'a previously published citation retains its marked title');
+      assert.equal(withdrawn.sourceUrl, '');
     });
   }
 });
@@ -127,6 +138,27 @@ test('a daily citation without a frozen summary, and a flash with an earlier fro
   assert.equal(v1.sections[0]!.items[0]!.summary, site.sections[0]!.items[0]!.summary);
   assert.equal(new Date(site.flashes[0]!.publishedAt!).toISOString(), generatedAt.toISOString(), 'the corrected publication date');
   assert.equal(v1.flashes[0]!.publishedAt, site.flashes[0]!.publishedAt);
+});
+
+test('a corrected original URL reaches existing report citations without changing their writing', async () => {
+  const entry = await citation('Original source moved');
+  const corrected = `https://example.com/${T}/corrected`;
+  const issues = [['daily', '2096-01-05'], ['weekly', '2096-W05'], ['monthly', '2096-05']] as const;
+  for (const [kind, key] of issues) {
+    await issue(kind, key, kind === 'daily'
+      ? { sections: [{ label: 'News', items: [entry] }] }
+      : { themes: [{ heading: 'News', storyRefs: [entry] }] });
+  }
+  await sql`UPDATE articles SET url = ${corrected} WHERE id = ${entry.itemId}`;
+  await publishArticle(entry.itemId);
+  for (const [kind, key] of issues) {
+    const site = (await loadReport(kind, key))!.sections[0]!.items[0]!;
+    const api = (kind === 'daily' ? (await v1Daily(key))!.report : (await v1Period(kind, key))!.report).sections[0]!.items[0]!;
+    assert.equal(site.sourceUrl, corrected, kind);
+    assert.equal(api.links.original, corrected, kind);
+    assert.equal(site.summary, entry.summary);
+    assert.equal(api.summary, entry.summary);
+  }
 });
 
 test('discovery counts exactly the publicly indexed topics it lists', () => {

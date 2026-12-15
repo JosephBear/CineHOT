@@ -1,6 +1,7 @@
 // Shared by two independent stores. Keep this module free of backend imports: the off-site
 // monitor runs on stock Node, with neither site credentials nor a connection to PostgreSQL.
 import { randomUUID } from "node:crypto";
+import { beijingIso } from "../../../contracts/src/time.ts";
 
 export const REPEAT_MS = { now: 3600_000, today: 86_400_000 };
 type Level = keyof typeof REPEAT_MS;
@@ -103,7 +104,7 @@ export function mailConfig(env: NodeJS.ProcessEnv) {
 }
 
 const subject = { open: "故障", reminder: "仍未恢复", escalation: "升级", recovery: "已恢复" };
-const stamp = (at: number) => new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "medium" }).format(at);
+const stamp = (at: number) => beijingIso(at).slice(0, 19).replace("T", " ");
 export async function dispatch(event: Incident, host: string, config: NonNullable<ReturnType<typeof mailConfig>>): Promise<Outcome> {
   const d = event.delivery!;
   const s = event.signal;

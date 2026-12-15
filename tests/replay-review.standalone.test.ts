@@ -15,6 +15,21 @@ test("a proposed merger retains a selected representative and counts only actual
   assert.equal(both.duplicateCards.candidate.selected,1);
 });
 
+test("a visible primary counts as a card even when excluded from binary scoring", () => {
+  const main={...example,id:"a",firstParty:true,title:"Sony FX3 新套装发布",selected:true};
+  const duplicate={...main,id:"b",firstParty:false};
+  const repeated={id:"b",decision:"combine",event:"a",primaryId:"a"};
+  for(const decision of ["normal","verify","uncertain",null]){
+    const labels=decision ? [{id:"a",decision,event:"a"},repeated] : [repeated];
+    const out=replaySelection([main,duplicate],labels);
+    assert.equal(out.assessed,1);
+    assert.deepEqual(out.duplicateCards.baseline,{selected:2,covered:2,extra:1,rate:0.5});
+    assert.deepEqual(out.duplicateCards.candidate,{selected:1,covered:1,extra:0,rate:0});
+  }
+  assert.throws(()=>replaySelection([main,duplicate],[{...repeated,split:"holdout"}],"holdout"));
+  assert.throws(()=>replaySelection([main,duplicate],[repeated,{id:"a",decision:"normal",event:"other"}]));
+});
+
 const example = {title:"拍摄案例", summary:"该片的幕后创作使用四台摄影机，结合了现场曝光测试和实景调色。", source:"媒体", publishedAt:"2026-11-25T00:00:00Z", selected:false, category:"gear"};
 test("offline screening reports both kinds of error; provisional or split-contaminated data cannot validate a release",()=>{
   const rows = [{id:"a",...example},{id:"b",...example,title:"周末促销限时降价",selected:true},{id:"c",...example}];
@@ -27,6 +42,8 @@ test("offline screening reports both kinds of error; provisional or split-contam
   assert.equal(out.candidate?.fp,0);
   assert.throws(()=>replaySelection(rows,[labels[0],labels[0]]));
   assert.throws(()=>replaySelection(rows,[{...labels[0],split:"development"},{...labels[1],event:"one",split:"holdout"}]));
+  assert.throws(()=>replaySelection(rows,[{...labels[0],split:"development"},{...labels[1],event:" one ",split:"holdout"}]));
+  assert.throws(()=>replaySelection(rows,[{...labels[0],event:" ",split:"holdout"}]));
   assert.equal(replaySelection(rows,[]).candidate,null);
 });
 

@@ -2,6 +2,7 @@
 // keys and formats once readers have data under them: existing readers' data must stay readable as-is.
 // Storage failures degrade silently.
 import { useEffect, useSyncExternalStore } from "react";
+import { isPrivatePage } from "@aihot/contracts/http-policy";
 import { beijingDate } from "@aihot/contracts/time";
 
 export const KEYS = {
@@ -387,16 +388,33 @@ export function clearRecentSearches() {
 
 // the page the reader was on (feedback records where a problem was seen)
 const LAST_PAGE_KEY = "aihot:last-page";
-const NOT_A_PLACE = /^\/(feedback|more)(\/|$)|^\/admin(\/|$)/;
+
+function feedbackPage(pathname: string): boolean {
+  try {
+    const path = decodeURIComponent(pathname);
+    return !isPrivatePage(path) && !/^\/+(?:feedback|more|api)(?:\/|$)/i.test(path);
+  } catch {
+    return false;
+  }
+}
 
 /** Called on every in-site navigation: remembers the latest real page, never feedback, "更多" or the admin. */
 export function rememberPage(path: string) {
-  if (!NOT_A_PLACE.test(path)) writeRaw(LAST_PAGE_KEY, path, "session");
+  if (feedbackPage(path.split("?")[0]!)) writeRaw(LAST_PAGE_KEY, path, "session");
 }
 
-export function lastPage(): string | null {
-  const v = readRaw(LAST_PAGE_KEY, "session");
-  return v && v.startsWith("/") && !v.startsWith("//") ? v : null;
+/** Old tabs and document referrers can still hold a private address. */
+export function lastPage(origin: string, referrer: string): string | null {
+  for (const value of [readRaw(LAST_PAGE_KEY, "session"), referrer]) {
+    if (!value) continue;
+    try {
+      const url = new URL(value, origin);
+      if (url.origin === origin && feedbackPage(url.pathname)) return url.href;
+    } catch {
+      // A malformed stored address can still fall back to the document's referrer.
+    }
+  }
+  return null;
 }
 
 // export / import (version 1)

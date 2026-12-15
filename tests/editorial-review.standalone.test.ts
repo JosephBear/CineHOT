@@ -7,6 +7,12 @@ const entry = (title: string, extra: Partial<EditorialItem> = {}): EditorialItem
   selected:true, timeline:"2026-11-21T08:00:00Z", ...extra,
 });
 
+test("a news index alone cannot justify a reading recommendation or a duplicate merge", () => {
+  const item = entry("镜头上手实测", {exactUrl:"https://news.google.com/rss/articles/test",summary:"对比镜头实拍的场景及现场拍摄条件，提供逐帧拆解。"});
+  assert.equal(reviewArticle(item).action, "verify");
+  assert.equal(reviewArticle({...item,exactUrl:"https://studio.example/news/test"}).action, "read");
+});
+
 test("editorial screening distinguishes a deal from a test, with evidence separate from score", () => {
   assert.equal(reviewArticle(entry("SmallHD 监视器限时降价 50%，仅售 199 美元")).action, "brief");
   assert.equal(reviewArticle(entry("降价后值得买吗？SmallHD 监视器实测", {summary:"在片场用波形图对比三种信号，测得 1000 尼特并演示曝光设置。"})).action, "read");
@@ -53,4 +59,14 @@ test("a shadow queue groups once, gives primary sources priority and never write
   assert.equal(group.find(x=>x.id==="a")?.action,"combine");
   for(const id of ["b","c","d"])assert.notEqual(group.find(x=>x.id===id)?.action,"combine");
   assert.equal(a.selected,true);
+});
+
+test("shared fact or URL cannot override conflicting events and independent reviews", () => {
+  const launch = entry("索尼 FX3 正式发布", {id:"launch", factId:"fx3", firstParty:true});
+  for (const title of ["Sony FX3 发布固件", "索尼 FX3 降价", "Sony FX3 上手评测", "Sony FX3 发布后实验室测试", "Sony FX3 Camera Review"]) {
+    const other = entry(title, {id:"other", factId:"fx3"});
+    assert.equal(evaluateQueue([launch,other])[1]!.related?.kind, "progress", title);
+    assert.notEqual(compareReports({...launch,exactUrl:"1"},{...other,exactUrl:"1"}).kind, "repeat", title);
+  }
+  assert.equal(compareReports(launch,entry("Sony FX3 上市",{factId:"fx3"})).kind,"repeat");
 });
