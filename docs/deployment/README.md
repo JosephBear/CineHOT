@@ -1,6 +1,6 @@
 # CineHOT 部署
 
-v0.4.0 仍在验收。下面的新机示例保留已发布的 v0.3.6。候选版的开关、演练和回退步骤见[候选版说明](../releases/v0.4.0.md)。
+以下新机示例使用 v0.4.0。已有 Oracle 部署请查看[版本说明](../releases/v0.4.0.md)中的功能开关、恢复演练和回退步骤。
 
 主站在 Oracle ARM64 主机上，用 Docker Compose 运行 GHCR 发布的镜像；校园服务器只做只读镜像。部署到另一台机器需要独立准备密钥、数据库和模型预算；复制代码不会迁移新闻数据，也不会自动打开付费调用。
 
@@ -21,7 +21,7 @@ v0.4.0 仍在验收。下面的新机示例保留已发布的 v0.3.6。候选版
 ```sh
 git clone https://github.com/JosephBear/CineHOT.git
 cd CineHOT
-git checkout v0.3.6
+git checkout v0.4.0
 node scripts/init-env.ts
 ```
 
