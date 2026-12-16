@@ -3,6 +3,7 @@
 import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
 import { DEPLOYMENT } from "@aihot/site";
+import { isNewsIndexLink } from "@aihot/industry/news-index";
 import { sql } from "../db.ts";
 import { guardedFetch, languageHeaders } from "../lib/http-fetch.ts";
 import { assertPageContent, contentDocument, UnavailablePageError } from "../lib/page-content.ts";
@@ -844,7 +845,7 @@ export async function extractFromUrl(url: string, subject: string, rules: PageRu
 
 /** Ordinary article pages; player pages have no article body, and social posts arrive separately. */
 export function pageFetchable(url: string, sourceKind: string): boolean {
-  if (sourceKind === "x_search" || sourceKind === "mp_account" || isVideoPageUrl(url)) return false;
+  if (sourceKind === "x_search" || sourceKind === "mp_account" || isVideoPageUrl(url) || isNewsIndexLink(url)) return false;
   try {
     const u = new URL(url);
     return /^https?:$/.test(u.protocol) && !/(^|\.)(x\.com|twitter\.com|mp\.weixin\.qq\.com)$/i.test(u.hostname);

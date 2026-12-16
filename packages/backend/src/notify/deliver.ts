@@ -136,6 +136,7 @@ export async function resendDelivery(id: number, version?: string): Promise<{ st
   if (!pushEnabled(d.kind)) throw new Error("content push is disabled in this environment");
   if (!d.enabled) throw new Conflict("这个推送群已停用");
   const current = d.subject_kind === "selected" ? await selectedContent(d.subject_id) : null;
+  if (current?.status === "retry") throw new Conflict("这条内容尚未到公开时间，请在公开后再补发");
   if (current && (current.status !== "ready" || (d.enabled_at && current.article.discovered_at < d.enabled_at))) {
     throw new Conflict("这条内容已不再符合推送条件");
   }

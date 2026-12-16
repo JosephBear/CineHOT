@@ -15,6 +15,7 @@ import { z } from "zod";
 import { CATEGORY_KEYS } from "@aihot/contracts/taxonomy";
 import { CATEGORIES } from "@aihot/industry/taxonomy";
 import { SELECTION } from "@aihot/industry/selection";
+import { isNewsIndexLink } from "@aihot/industry/news-index";
 import { ITEM_COPY } from "@aihot/site";
 import { sql } from "../db.ts";
 import { editorialPolicy } from "../modules.ts";
@@ -646,6 +647,19 @@ export async function analyzeArticle(articleId: string, opts: StepOpts = {}): Pr
       reviewReused = reviewed.reused ?? (reviewReceipts.length === 0);
     }
   }
+  // An index headline cannot establish what the publisher did or did not disclose.
+  // Keep the score for diagnosis. Only a verified body can support an automatic recommendation.
+  // This applies to new analyses only. It never rewrites existing publications or manual decisions.
+  const indexOnly = isNewsIndexLink(input.url) &&
+    !(input.bodyStatus === "ok" && (input.fullBodyText || input.bodyText || "").trim());
+  if (indexOnly) {
+    out.selected = false;
+    out.reasonZh = null;
+    out.fact = null;
+    if (out.relevance === "pass" && out.summaryZh && !out.suppressOriginal && !out.withdrawn) {
+      out.summaryZh = "仅据新闻索引标题收录，尚未核实原文内容。";
+    }
+  }
   const receiptIds = [
     ...(run.prefilter ? [run.prefilter.receiptId] : []), ...(run.scores?.receiptIds ?? []), ...(run.writing?.receiptIds ?? []),
     ...(run.structure ? [run.structure.receiptId] : []), ...reviewReceipts,
@@ -656,6 +670,7 @@ export async function analyzeArticle(articleId: string, opts: StepOpts = {}): Pr
     scores: out.scores, scoreModel: out.scoreModel, threshold: out.threshold, ...(out.scoreRefused ? { scoreRefused: true } : {}),
     ...(out.understandRefused ? { understandRefused: true } : {}),
     ...(stepRefused ? { stepRefused: true } : {}),
+    ...(indexOnly ? { indexOnly: true } : {}),
     ...(w ? { writer: w.kind, writerModel: w.model, itemType: w.itemType ?? null, authorRole: w.authorRole ?? null } : {}),
     ...(w?.identityGuard?.outcome === "fallback" ? { identityGuard: w.identityGuard } : {}),
     scope: out.scope, fact: out.fact,

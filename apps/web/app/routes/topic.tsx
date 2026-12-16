@@ -31,7 +31,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   // Page 1 lives at the topic's own address (308).
   if (params.page === "1") throw redirect(`/topics/${encodeURIComponent(params.slug)}`, 308);
   const data = await loadOr404<TopicPage>(`/api/site/topics/${encodeURIComponent(params.slug)}?page=${page}`, { signal: request.signal });
-  return cachedPage(60, { data });
+  return cachedPage(60, { data, education: process.env.EDUCATION_ENABLED === "true" });
 }
 
 const PARTS = await loadParts((m) => m.topicPage);
@@ -90,7 +90,7 @@ export function meta({ loaderData }: Route.MetaArgs) {
 }
 
 export default function TopicRoute() {
-  const { data } = useLoaderData<typeof loader>();
+  const { data, education } = useLoaderData<typeof loader>();
   const { topic, items, page, pageCount, pageSize } = data;
   const parts = partsOf(data);
   const href = (p: number) => (p <= 1 ? `/topics/${topic.slug}` : `/topics/${topic.slug}/page/${p}`);
@@ -134,6 +134,12 @@ export default function TopicRoute() {
         </div>
       </header>
 
+      {education && topic.slug === "film-education" && (
+        <Link to="/education" className="mb-6 flex flex-wrap items-center justify-between gap-2 rounded-card bg-accent-softer px-4 py-3 text-[14px] font-semibold text-accent hover:underline dark:bg-accent-soft">
+          <span>影像教育资料库</span>
+          <span className="text-[13px] font-medium">查找课程、讲座与教学专题 →</span>
+        </Link>
+      )}
       {parts.map((p) => (
         <div key={`${p.key}:${topic.slug}`} className="mb-8">
           <p.Block data={p.data} topic={topic} />

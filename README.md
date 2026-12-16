@@ -1,6 +1,8 @@
 # CineHOT
 
-**仓库版本 v0.3.6 · Oracle 主站与校园只读镜像**
+**CineHOT v0.4.0 · Oracle 主站与校园只读镜像**
+
+参阅[版本说明与升级](docs/releases/v0.4.0.md)、[内容审核](docs/quality/review.md)、[运营总览](docs/operations/overview.md)、[邮件告警](docs/operations/alerts.md)和[教学专题](docs/education.md)。
 
 ARM64 部署见 [Oracle 模板](deploy/oracle/README.md)。
 

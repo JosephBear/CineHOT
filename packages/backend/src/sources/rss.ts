@@ -1,5 +1,6 @@
 // RSS 2.0 / Atom / RDF feeds.
 import { readPublicationDate } from "./dates.ts";
+import { isNewsIndexLink } from "@aihot/industry/news-index";
 import { XMLParser } from "fast-xml-parser";
 import { languageHeaders, requireOk } from "../lib/http-fetch.ts";
 import { fetchListing } from "./listing-fetch.ts";
@@ -166,9 +167,26 @@ export async function fetchRss(source: SourceRow, opts: { force?: boolean } = {}
     return { candidates: [], validator, notModified: true };
   }
   requireOk(res);
+  return { candidates: parseRss(source, res.text(), res.url), validator, notModified: false };
+}
+
+const publisherHost = (host: string) => host.toLowerCase().replace(/^www\./, "");
+function indexPublisher(feedUrl: string): string | null {
+  const url = URL.parse(feedUrl);
+  if (url?.origin !== "https://news.google.com" || url.pathname !== "/rss/search") return null;
+  const query = url.searchParams.get("q") ?? "";
+  const site = /^site:([a-z0-9.-]+)(?=\/|\s|$)/i.exec(query);
+  if (!site || query.match(/\bsite:/gi)?.length !== 1) return null;
+  return publisherHost(site[1]!);
+}
+
+/** A single-site search can still include other publishers. Reject those entries even on an allowed feed. */
+export function parseRss(source: SourceRow, xml: string, responseUrl: string): Candidate[] {
+  const publisher = indexPublisher(source.config.feedUrl);
+  if (publisher && indexPublisher(responseUrl) !== publisher) throw new FetchError("unexpected news index redirect");
   let doc: Record<string, any>;
   try {
-    doc = parser.parse(res.text());
+    doc = parser.parse(xml);
   } catch (e) {
     throw new FetchError(`feed parse error: ${String(e).slice(0, 200)}`);
   }
@@ -182,7 +200,7 @@ export async function fetchRss(source: SourceRow, opts: { force?: boolean } = {}
       const guid = text(it.guid);
       // A site-relative link resolves against the fetched document, as Atom links do; absolute ones stay as given.
       const href = text(it.link);
-      const page = (href && !/^[a-z][a-z\d+.-]*:/i.test(href) ? URL.parse(href, res.url)?.toString() : href) || (normalizeUrl(guid) ? guid : "");
+      const page = (href && !/^[a-z][a-z\d+.-]*:/i.test(href) ? URL.parse(href, responseUrl)?.toString() : href) || (normalizeUrl(guid) ? guid : "");
       const enclosures = arr(it.enclosure as Record<string, string> | Array<Record<string, string>>);
       // An episode with no page (no <link>, a guid that is no address) links to its audio or video file,
       // which a browser plays. Its identity stays the one its guid gives, and it has no page to read a body from.
@@ -190,11 +208,17 @@ export async function fetchRss(source: SourceRow, opts: { force?: boolean } = {}
       const link = page || mediaFile || guid;
       const title = collapseWhitespace(stripTags(text(it.title)));
       if (!link || !title) continue;
+      const date = readPublicationDate((text(it.pubDate) || text(it["dc:date"]) || text(it.published)).replace(/星期[一二三四五六日天]/, ""), source.config.publishedAtUtcOffset);
+      if (publisher) {
+        const site = URL.parse(it.source?.["@url"] ?? "");
+        if (!site || !/^https?:$/.test(site.protocol) || site.username || site.password || site.port
+          || publisherHost(site.hostname) !== publisher || !isNewsIndexLink(link) || !date.publishedAt) continue;
+      }
       const contentEncoded = text(it["content:encoded"]);
       const description = text(it.description);
       const video = isVideoPageUrl(link);
       const videoExcerpt = video ? mediaDescription(it) : null;
-      const bodyHtmlRaw = contentEncoded || (summaryIsBody && !video ? description : "");
+      const bodyHtmlRaw = publisher ? "" : contentEncoded || (summaryIsBody && !video ? description : "");
       const bodyHtml = bodyHtmlRaw ? sanitizeBody(bodyHtmlRaw, link) : null;
       const enclosure = enclosures.find((e) => /^image\//.test(e?.["@type"] ?? ""));
       const media = [
@@ -206,21 +230,24 @@ export async function fetchRss(source: SourceRow, opts: { force?: boolean } = {}
         ...(mediaFile ? { identityKey: identityKeyFor({ sourceId: source.id, url: guid, title, via: "fetch" }) } : {}),
         title,
         author: text(it["dc:creator"]) || text(it.author) || null,
-        ...readPublicationDate((text(it.pubDate) || text(it["dc:date"]) || text(it.published)).replace(/星期[一二三四五六日天]/, ""), source.config.publishedAtUtcOffset),
+        ...date,
         ...feedText(bodyHtml, description ? stripTags(description) : null, source, !mediaFile && !video),
+        ...(publisher ? {bodyStatus: "unconfirmed" as const} : {}),
         ...(videoExcerpt ? { excerpt: videoExcerpt } : {}),
         media: media.slice(0, 6),
         categories: arr(it.category).map((c) => text(c)).filter(Boolean),
         raw: { guid: guid || null },
       });
     }
-    return { candidates: out, validator, notModified: false };
+    if (publisher && items.length && !out.length) throw new FetchError("no verifiable publisher entries in news index");
+    return out;
   }
 
+  if (publisher) throw new FetchError("unexpected news index format");
   const feed = doc.feed;
   if (feed) {
     // XML Base is inherited; redirects determine the document's base, not the configured URL.
-    const feedBase = new URL(feed["@xml:base"] ?? "", res.url).toString();
+    const feedBase = new URL(feed["@xml:base"] ?? "", responseUrl).toString();
     for (const e of arr(feed.entry)) {
       const entryBase = new URL(e["@xml:base"] ?? "", feedBase).toString();
       const entryUrl = atomLink(e.link, entryBase);
@@ -247,7 +274,7 @@ export async function fetchRss(source: SourceRow, opts: { force?: boolean } = {}
         raw: { id: text(e.id) || null },
       });
     }
-    return { candidates: out, validator, notModified: false };
+    return out;
   }
   throw new FetchError("not an RSS/Atom document");
 }

@@ -58,6 +58,7 @@ services:
       NODE_OPTIONS: --max-old-space-size=192
       API_BASE_URL: http://api:3001
       SITE_URL: ${SITE_URL:?set SITE_URL in .env}
+      EDUCATION_ENABLED: ${EDUCATION_ENABLED:-false}
       WEB_HOST: 0.0.0.0
       WEB_PORT: "3000"
       TRUST_PROXY: "true"

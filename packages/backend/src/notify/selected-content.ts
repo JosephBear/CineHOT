@@ -2,6 +2,7 @@
 import { sql } from "../db.ts";
 import { itemUrl } from "../publication/links.ts";
 import { publicSourceName } from "../publication/rules.ts";
+import { releasedCondition } from "../publication/scope.ts";
 import { dingtalkMarkdown, type DingtalkContent } from "./dingtalk.ts";
 import { type CategoryKey } from "@aihot/contracts/taxonomy";
 import { beijingDay } from "@aihot/contracts/time";
@@ -16,6 +17,8 @@ interface Row {
   article_id: string;
   selected: boolean;
   visibility: string;
+  released: boolean | null;
+  visible_after: Date | null;
   title: string;
   summary: string | null;
   reason: string | null;
@@ -78,18 +81,22 @@ function dingtalk(r: Row): { title: string; text: string } {
 export async function selectedContent(articleId: string, now = new Date()): Promise<
   | { status: "ready"; article: Row; card: ReturnType<typeof card>; dingtalk: ReturnType<typeof dingtalk> }
   | { status: "skipped"; reason: string }
+  | { status: "retry"; after: Date; reason: string }
 > {
   const [r] = await sql<Row[]>`
     SELECT p.article_id, p.selected, p.visibility, p.title, p.summary, p.reason, p.category, s.name AS source_name, s.tier AS source_tier, p.url,
-           p.timeline_at, p.published_at, p.discovered_at, p.backfill, p.fact_id,
+           p.timeline_at, p.published_at, p.discovered_at, p.backfill, p.fact_id, p.visible_after, ${releasedCondition(now)} AS released,
            coalesce((o.fields->>'silent')::boolean, false) AS silent
     FROM publications p JOIN sources s ON s.id = p.source_id LEFT JOIN editorial_overrides o ON o.article_id = p.article_id
     WHERE p.article_id = ${articleId}`;
-  if (!r || !r.selected || r.visibility !== "public") return { status: "skipped", reason: "not public selected" };
+  if (!r || !r.selected || r.visibility !== "public" || !r.visible_after) return { status: "skipped", reason: "not public selected" };
   if (r.silent) return { status: "skipped", reason: "silenced" };
   if (!r.published_at) return { status: "skipped", reason: "unknown publication time" };
   if (!PUSH_TIERS.includes(r.source_tier)) return { status: "skipped", reason: "not a first-party source" };
-  if (r.backfill || now.getTime() - r.timeline_at.getTime() > MAX_AGE_MS) return { status: "skipped", reason: "not live" };
+  const earliestSend = Math.max(now.getTime(), r.visible_after.getTime());
+  if (r.backfill || earliestSend - r.timeline_at.getTime() > MAX_AGE_MS) return { status: "skipped", reason: "not live" };
+  // An early job waits without claiming a target. Mirrors and manual recovery require a ready card.
+  if (!r.released) return { status: "retry", after: r.visible_after, reason: "awaiting release" };
 
   return { status: "ready", article: r, card: card(r), dingtalk: dingtalk(r) };
 }

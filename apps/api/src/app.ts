@@ -8,6 +8,7 @@ import { sql } from "@aihot/backend/db";
 import { logError } from "@aihot/backend/lib/log-error";
 import { serverModules } from "@aihot/backend/modules";
 import { registerSite } from "./routes/site.ts";
+import { registerEducation } from "./routes/education.ts";
 import { registerOg } from "./routes/og.ts";
 import { registerAdminAuth } from "./routes/admin-auth.ts";
 import { registerAdmin } from "./routes/admin.ts";
@@ -70,6 +71,8 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   // Central redirect table (shared with the web server).
   app.addHook("onRequest", async (req, reply) => {
+    // Keep identity, login redirects and editor data out of Nginx caches even with a default TTL.
+    if (/^\/api\/(?:admin|auth)\//.test(req.routeOptions.url ?? "")) reply.header("X-Accel-Expires", "0");
     const raw = req.raw.url ?? "/";
     const qi = raw.indexOf("?");
     const pathname = qi >= 0 ? raw.slice(0, qi) : raw;
@@ -92,6 +95,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   });
 
   registerSite(app);
+  registerEducation(app);
   registerOg(app);
   registerAdminAuth(app);
   // Admin pages and sign-in are site-dependent; preview identity is available on every site.

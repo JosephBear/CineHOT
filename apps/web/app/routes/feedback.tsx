@@ -130,8 +130,7 @@ export default function FeedbackPage() {
     prefilled.current = signedInEmail();
     // The page the reader was on before coming here (tracked across in-site navigation, "更多" skipped);
     // a document the browser opened fresh falls back to its referrer.
-    const before = params.get("from") ? null : (lastPage() ?? (document.referrer.startsWith(location.origin) ? document.referrer : null));
-    const from = before ? new URL(before, location.origin).href : null;
+    const from = params.get("from") ? null : lastPage(location.origin, document.referrer);
     // What was just typed comes before an older draft; the email kept with that draft stays. It is taken once:
     // from here it is this page's draft, and a reload brings back what the reader has written since.
     const carried = carriedText(navigation);

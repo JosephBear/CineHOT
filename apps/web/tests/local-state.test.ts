@@ -30,6 +30,23 @@ async function reader(starred: unknown[] = []) {
 
 const displayDate = (value: string) => `${beijingDate(value)} ${beijingTime(value)}`;
 
+test("feedback only suggests public pages on this origin, even when using a referrer or old session", async () => {
+  const { state } = await reader();
+  const site = "https://example.test";
+  for (const path of ["/admin?days=30", "/ADMIN/review", "/%61dmin/education?slug=draft", "/preview/demo", "/admin.data"]) {
+    state.rememberPage(path);
+    assert.equal(state.lastPage(site, ""), null, path);
+    assert.equal(state.lastPage(site, site + path), null, path);
+  }
+  window.sessionStorage.setItem("aihot:last-page", "/admin?days=30");
+  assert.equal(state.lastPage(site, site + ".invalid/article"), null);
+  assert.equal(state.lastPage(site, site + "/education/editing"), site + "/education/editing");
+  state.rememberPage("/education?kind=talk");
+  state.rememberPage("/feedback?from=example");
+  state.rememberPage("/admin/review");
+  assert.equal(state.lastPage(site, ""), site + "/education?kind=talk");
+});
+
 test("import keeps bookmarks with invalid dates and persists displayable replacements", async () => {
   const invalid = ["broken", "", "999999-01-01", "+275760-09-13T00:00:00.000Z", null, 42, {}];
   const { state, values } = await reader();

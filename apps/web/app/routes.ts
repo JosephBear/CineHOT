@@ -33,6 +33,8 @@ export default [
   route("topics/:slug", "routes/topic.tsx", { id: "topic" }),
   route("topics/:slug/page/:page", "routes/topic.tsx", { id: "topic-page" }),
   route("about", "routes/about.tsx"),
+  route("education", "routes/education.tsx"),
+  route("education/:slug", "routes/education-guide.tsx"),
   route("terms", "routes/terms.tsx"),
   route("privacy", "routes/privacy.tsx"),
   route("changelog", "routes/changelog.tsx"),
@@ -47,6 +49,9 @@ export default [
   // A site without admin pages (null ADMIN settings) answers 404 here (the layout); signing in serves every site.
   layout("routes/admin/layout.tsx", { id: "admin-layout" }, [
     route("admin", "routes/admin/index.tsx"),
+    route("admin/review", "routes/admin/review.tsx"),
+    route("admin/education", "routes/admin/education.tsx"),
+    route("admin/alerts", "routes/admin/alerts.tsx"),
     route("admin/content", "routes/admin/content.tsx"),
     route("admin/content/:id", "routes/admin/content-item.tsx"),
     route("admin/sources", "routes/admin/sources.tsx"),

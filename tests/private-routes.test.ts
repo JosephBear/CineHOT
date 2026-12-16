@@ -46,8 +46,16 @@ test("an unrelated malformed cookie leaves a real admin session usable without a
   assert.equal(me.statusCode, 200);
   assert.equal(me.json().name, "Cookie test");
   assert.deepEqual(Object.keys(me.json()), ["name"]);
+  const protectedReads = ["/api/admin/me", "/api/admin/overview", "/api/admin/review", "/api/admin/education", "/api/admin/alerts/mail"];
+  for (const url of protectedReads) {
+    const response = await app.inject({ url, headers });
+    assert.equal(response.statusCode, 200, url);
+    assert.match(String(response.headers["cache-control"]), /no-store/, url);
+    assert.equal(response.headers["x-accel-expires"], "0", url);
+  }
   const signedIn = await app.inject({ url: "/api/auth/login?return=%2Fadmin%2Fcontent", headers });
   assert.equal(signedIn.statusCode, 302);
+  assert.equal(signedIn.headers["x-accel-expires"], "0");
   assert.equal(signedIn.headers.location, "/admin/content", "a live session skips the sign-in page");
   // The skip stays on this site, whatever the return asks for: any path here (a preview page too), else home.
   for (const [target, location] of [
@@ -73,6 +81,12 @@ test("an unrelated malformed cookie leaves a real admin session usable without a
   assert.equal(logout.statusCode, 303);
   const ended = await app.inject({ url: "/api/admin/preview", headers });
   assert.equal(ended.statusCode, 401);
+  for (const url of protectedReads) {
+    const response = await app.inject({ url, headers });
+    assert.equal(response.statusCode, 401, url);
+    assert.match(String(response.headers["cache-control"]), /no-store/, url);
+    assert.equal(response.headers["x-accel-expires"], "0", url);
+  }
 });
 
 test("ingest skips malformed entries and still accepts and deduplicates the valid entries in their batch", async () => {

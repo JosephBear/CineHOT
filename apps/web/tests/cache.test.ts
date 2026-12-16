@@ -137,6 +137,24 @@ test("admin data and actions never become public cache entries", async () => {
   await action.text();
 });
 
+test("private pages and navigation protect the return URL and require sign-in for each admin loader", { skip: !ADMIN }, async () => {
+  for (const [path, route] of [["/admin", "index"], ["/admin/review", "review"], ["/admin/education", "education"], ["/admin/alerts", "alerts"]] as const) {
+    const html = await fetch(origin + path, { redirect: "manual" });
+    assert.equal(html.status, 302, path);
+    assert.equal(new URL(html.headers.get("Location")!, origin).searchParams.get("return"), path);
+    assert.equal(html.headers.get("Cache-Control"), "private, no-store", path);
+    assert.equal(html.headers.get("Referrer-Policy"), "no-referrer", path);
+    await html.text();
+    for (const search of ["", "?_routes=routes/admin/" + route]) {
+      const nav = await fetch(origin + path + ".data" + search);
+      assert.equal(nav.status, 202, path);
+      assert.equal(nav.headers.get("Cache-Control"), "private, no-store", path);
+      assert.equal(nav.headers.get("X-Accel-Expires"), "0", path);
+      assert.match(await nav.text(), /api\/auth\/login/, path);
+    }
+  }
+});
+
 test("gray pages are private like the admin's, whatever their route asks for", async () => {
   for (const pathname of ["/preview", "/preview/", "/preview/models", "/Preview/models", "/admin", "/admin/runs", "/admin/expiry"]) assert.equal(isPrivatePage(pathname), true, pathname);
   for (const pathname of ["/", "/previews", "/all", "/items/preview", "/administer"]) assert.equal(isPrivatePage(pathname), false, pathname);

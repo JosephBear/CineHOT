@@ -21,6 +21,8 @@ import { sql } from "../db.ts";
 import { agentConfigured, agentTransportFindings, flushAgentEvents, handoffs, wakeAgent, wakeDigest } from "../notify/agent.ts";
 import { duration, formatAlert, formatRecovery, formatReturn, sendAlert, type Finding, type Level } from "../notify/feishu.ts";
 import { stepsOnService } from "../editorial/models.ts";
+import { REPEAT_MS } from "./alert-channel.ts";
+import { businessMail } from "./alert-signals.ts";
 import { backupConfigured } from "./backup.ts";
 import { GROUPING_WARN_AFTER_MS, waitingSelectedNews } from "./grouping.ts";
 import { upstreamFindings } from "../media/upstream.ts";
@@ -28,7 +30,6 @@ import { serverModules } from "../modules.ts";
 import { awaitingRelease, providerAccessRefused } from "../providers/receipts.ts";
 import { SOURCE_PROBLEMS, sourceHealth } from "../sources/health.ts";
 
-const REPEAT_MS: Record<Exclude<Level, "later">, number> = { now: 3600_000, today: 24 * 3600_000 };
 /**
  * How long the agent has a problem before the owner hears of it too: readers affected now, the first hourly
  * reminder; otherwise time to ship a fix and retry it once (10-19..10-21 the agent closed its alerts within 25 minutes).
@@ -95,7 +96,7 @@ async function contentCollection(now: number, open: AlertState): Promise<Finding
   const quietFor = last?.at ? now - last.at.getTime() : Infinity;
   if (quietFor <= QUIET_MINUTES * 60_000) return [];
   // Fetches still succeeding with nothing new is the sources being quiet, not collection stopping.
-  const [fetching] = quietFor <= QUIET_FETCHING_MINUTES * 60_000 ? await sql`SELECT 1 FROM fetch_runs f JOIN sources s ON s.id = f.source_id
+  const [fetching] = quietFor <= QUIET_FETCHING_MINUTES * 60_000 || process.env.ALERT_THRESHOLDS_ENABLED === "true" ? await sql`SELECT 1 FROM fetch_runs f JOIN sources s ON s.id = f.source_id
     WHERE s.participation_mode = 'editorial' AND f.status = 'ok' AND f.started_at > ${new Date(now - QUIET_MINUTES * 60_000)} LIMIT 1` : [];
   if (fetching) return [];
   // A site without an enabled source has nothing to collect.
@@ -371,8 +372,9 @@ async function providerFindings(now: number, open: AlertState): Promise<Finding[
   const ongoing = Object.keys(open).filter(key => key.startsWith(REFUSED_PREFIX)).map(key => key.slice(REFUSED_PREFIX.length).split(":")[0]!);
   const failures = await sql<{ service: string; model: string | null; error: string; n: number; latest: Date }[]>`
     SELECT service, model, error, count(*)::int AS n, max(started_at) AS latest FROM receipt_attempts a
-    WHERE status = 'failed' AND (started_at > ${new Date(now - 3600_000)} OR service = ANY(${ongoing})) AND error IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM receipt_attempts good WHERE good.service = a.service AND good.model IS NOT DISTINCT FROM a.model AND good.status = 'received' AND good.started_at > a.started_at)
+    WHERE origin = 'live' AND status = 'failed' AND (started_at > ${new Date(now - 3600_000)} OR service = ANY(${ongoing})) AND error IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM receipt_attempts good WHERE good.service = a.service AND good.model IS NOT DISTINCT FROM a.model
+        AND good.origin = 'live' AND good.status = 'received' AND good.started_at > a.started_at)
     GROUP BY service, model, error ORDER BY latest DESC`;
   const models = new Map<string, { service: string; model: string | null; n: number; last: string; latest: number }>();
   for (const p of failures) {
@@ -541,6 +543,7 @@ async function settleDailies(open: AlertState, found: Set<string>, now: number):
 export async function checkAlerts(now = Date.now()) {
   const state = await alertState();
   const all = await collectFindings(now, state);
+  await businessMail(all, now);
   const handing = agentConfigured() && !all.some((f) => f.key === "webhook.transport");
   const returns = await returnsTold(now);
   const holds = await savedHolds();

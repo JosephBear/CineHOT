@@ -1,5 +1,5 @@
 {
-  "$comment": "CineHOT 2026-10-18 信源配置快照：共87个登记来源，其中59个RSS、19个网页列表、9个JSON列表，按60分钟自动采集；找不到可采集入口的external来源已于同日移出。2026-10-18起原11个external来源改用新ID自动采集，已有部署的旧external记录需在后台暂停。首次初始化只添加不存在的ID；从本文件删除的ID不会删除已有数据库记录。公开仅展示摘要与原文链接。临时放开的模型预算不随此配置导出。 2026-10-23按两轮人工标注移出蜂鸟网、色影无忌、NYU Tisch、NFTS、Unreal Engine Film & Television；同日移出一直拒绝采集程序（HTTP 403）的 ASC 订阅与 CineMontage（见 docs/sources/reviews.md）。",
+  "$comment": "CineHOT 2026-12-16 信源配置快照。共92个来源，含65个RSS、17个网页列表和10个JSON列表。每60分钟按计划抓取，失败按调度器退避。2026-10-18起原11个external来源改用新ID自动采集，已有部署的旧external记录需在后台暂停。首次初始化只添加不存在的ID；从本文件删除的ID不会删除已有数据库记录。公开仅展示摘要与原文链接。临时放开的模型预算不随此配置导出。 2026-10-23按两轮人工标注移出蜂鸟网、色影无忌、NYU Tisch、NFTS、Unreal Engine Film & Television；同日移出一直拒绝采集程序（HTTP 403）的 ASC 订阅与 CineMontage（见 docs/sources/reviews.md）。",
   "sources": [
     {
       "id": "rss-cooke",
@@ -9,7 +9,7 @@
         "_aihot": {
           "initialBackfillLimit": 8
         },
-        "feedUrl": "https://cookeoptics.com/feed/"
+        "feedUrl": "https://cookeoptics.com/news-and-events/feed/"
       },
       "tier": "T1",
       "owner_entity_id": "cooke",
@@ -229,7 +229,7 @@
         "_aihot": {
           "initialBackfillLimit": 8
         },
-        "feedUrl": "https://www.hollywoodreporter.com/c/tech/feed/"
+        "feedUrl": "https://www.hollywoodreporter.com/t/artificial-intelligence/feed/"
       },
       "tier": "T2",
       "owner_entity_id": null,
@@ -817,10 +817,10 @@
           "initialBackfillLimit": 8
         },
         "url": "https://www.anthropic.com/news",
-        "itemSelector": "div[class*=\"TableView\"][class*=\"__summary\"]",
-        "linkSelector": "a[class*=\"title-link\"]",
+        "itemSelector": "[class*=\"_summary\"]:has(a[class*=\"_title-link\"][href^=\"/news/\"])",
+        "linkSelector": "a[class*=\"_title-link\"][href^=\"/news/\"]",
         "titleSelector": "h3",
-        "publishedAtSelector": "[class*=\"TableView\"][class*=\"__date\"]",
+        "publishedAtSelector": "time, [class*=\"_date\"]",
         "publishedAtUtcOffset": "+00:00",
         "allowUrlPrefixes": [
           "https://www.anthropic.com/news/"
@@ -828,7 +828,8 @@
         "publisherRole": "organization",
         "publisherUrlPrefixes": [
           "https://www.anthropic.com/"
-        ]
+        ],
+        "sortByPublishedAt": true
       },
       "tier": "T1",
       "owner_entity_id": null,
@@ -1061,19 +1062,21 @@
         "_aihot": {
           "initialBackfillLimit": 8
         },
-        "url": "https://www.shengshu.com/en/news/",
+        "url": "https://www.genspi.com/zh/news/",
         "itemSelector": "a.news-featured, article.news-card",
         "linkSelector": "a",
-        "titleSelector": "h2, h3",
-        "publishedAtSelector": ".news-featured__meta span, .news-card__date",
+        "titleSelector": ".news-featured__title, .news-card__title, h2, h3",
+        "publishedAtSelector": ".news-featured__meta, .news-card__date",
         "allowUrlPrefixes": [
-          "https://www.shengshu.com/en/news/"
+          "https://www.genspi.com/zh/news/"
         ],
         "sortByPublishedAt": true,
         "publisherRole": "organization",
         "publisherUrlPrefixes": [
-          "https://www.shengshu.com/"
-        ]
+          "https://www.shengshu.com/",
+          "https://www.genspi.com/"
+        ],
+        "publishedAtUtcOffset": "+08:00"
       },
       "tier": "T1",
       "owner_entity_id": null,
@@ -1090,20 +1093,30 @@
     {
       "id": "rss-autodesk-flow",
       "name": "Autodesk Flow Studio",
-      "kind": "web_list",
+      "kind": "rss",
       "config": {
-        "url": "https://blogs.autodesk.com/media-and-entertainment/",
         "_aihot": {
           "initialBackfillLimit": 8,
           "initialBackfillMonths": 1
         },
-        "itemSelector": "a[href]",
+        "feedUrl": "https://news.google.com/rss/search?q=site:www.autodesk.com/blogs/media-and-entertainment/+-intitle:Archives+-intitle:Author+-intitle:Page+when:30d&hl=en-US&gl=US&ceid=US:en",
         "publishedAfter": "2026-09-14T16:00:00.000Z",
         "allowUrlPrefixes": [
-          "https://blogs.autodesk.com/media-and-entertainment/"
+          "https://news.google.com/rss/articles/"
         ],
-        "publishedAtRegex": "/(20\\d{2}/\\d{2}/\\d{2})/",
-        "publishedAtUtcOffset": "+00:00"
+        "sortByPublishedAt": true,
+        "ingestNoiseFilter": {
+          "dropMarkersTitleOnly": [
+            "Archives",
+            "Author at",
+            "Page ",
+            "Exclusive industry insights",
+            " - Category",
+            " - Tag ",
+            "Webinar",
+            "Events Calendar"
+          ]
+        }
       },
       "tier": "T1",
       "owner_entity_id": null,
@@ -1216,18 +1229,49 @@
     {
       "id": "rss-midjourney",
       "name": "Midjourney",
-      "kind": "rss",
+      "kind": "json_list",
       "config": {
         "_aihot": {
           "initialBackfillLimit": 8,
           "initialBackfillMonths": 1
         },
-        "feedUrl": "https://updates.midjourney.com/rss/",
-        "publisherRole": "organization",
+        "url": "https://docs.midjourney.com/api/v2/help_center/en-us/articles.json?sort_by=created_at&sort_order=desc&per_page=20",
+        "itemsPath": "articles",
+        "titlePaths": [
+          "title"
+        ],
+        "urlTemplate": "{raw:html_url}",
+        "publishedAtPath": "created_at",
+        "summaryPaths": [
+          "body"
+        ],
+        "requireBoolean": {
+          "path": "draft",
+          "equals": false
+        },
+        "allowUrlPrefixes": [
+          "https://docs.midjourney.com/hc/en-us/articles/"
+        ],
         "publishedAfter": "2026-09-14T16:00:00.000Z",
+        "publisherRole": "organization",
         "publisherUrlPrefixes": [
-          "https://updates.midjourney.com/"
-        ]
+          "https://updates.midjourney.com/",
+          "https://docs.midjourney.com/"
+        ],
+        "sortByPublishedAt": true,
+        "ingestNoiseFilter": {
+          "dropMarkersTitleOnly": [
+            "Billing",
+            "Subscriptions",
+            "Terms of Service",
+            "Privacy Policy",
+            "Purchasing",
+            "Public Summary",
+            "AB2013",
+            "Refund",
+            "Account Settings"
+          ]
+        }
       },
       "tier": "T1",
       "owner_entity_id": null,
@@ -1386,7 +1430,19 @@
         "_aihot": {
           "initialBackfillLimit": 8
         },
-        "feedUrl": "https://www.awn.com/news/rss.xml"
+        "feedUrl": "https://news.google.com/rss/search?q=site:www.awn.com/news/+when:3d&hl=en-US&gl=US&ceid=US:en",
+        "allowUrlPrefixes": [
+          "https://news.google.com/rss/articles/"
+        ],
+        "sortByPublishedAt": true,
+        "ingestNoiseFilter": {
+          "dropMarkersTitleOnly": [
+            "Jobs Roundup",
+            "Job Listings",
+            "Animation and VFX Openings",
+            " - Page "
+          ]
+        }
       },
       "tier": "T2",
       "owner_entity_id": null,
@@ -1647,17 +1703,16 @@
         "_aihot": {
           "initialBackfillLimit": 8
         },
-        "url": "https://www.siff.com/",
-        "itemSelector": ".swiper-slide",
-        "linkSelector": "a",
-        "titleSelector": ".overlay-title",
+        "url": "https://www.siff.com/list?cid=import-37&pageNum=1&pageSize=15",
+        "itemSelector": "li:has(.time)",
+        "linkSelector": "a[href^=\"content?aid=\"], a[href^=\"/content?aid=\"]",
+        "titleSelector": "a > span:not(.tag)",
+        "publishedAtSelector": ".time",
+        "publishedAtUtcOffset": "+08:00",
         "allowUrlPrefixes": [
           "https://www.siff.com/content?aid="
         ],
-        "detail": {
-          "maxFetches": 8,
-          "publishedAtSelector": "span.time"
-        }
+        "sortByPublishedAt": true
       },
       "tier": "T1",
       "owner_entity_id": null,
@@ -1834,13 +1889,16 @@
         "_aihot": {
           "initialBackfillLimit": 8
         },
-        "url": "https://www.dji.com/cn/media-center/announcements",
-        "itemSelector": "a[class*=\"listItem___\"][href^=\"/cn/media-center/announcements/\"]",
+        "url": "https://www.dji.com/media-center/announcements",
+        "itemSelector": "a[href^=\"/media-center/announcements/\"], a[href^=\"/cn/media-center/announcements/\"]",
         "titleSelector": "h3",
-        "publishedAtSelector": "[class*=\"listItemTime\"]",
+        "publishedAtSelector": "time, [class*=\"listItemTime\"]",
         "allowUrlPrefixes": [
-          "https://www.dji.com/cn/media-center/announcements/"
-        ]
+          "https://www.dji.com/cn/media-center/announcements/",
+          "https://www.dji.com/media-center/announcements/"
+        ],
+        "publishedAtUtcOffset": "+00:00",
+        "sortByPublishedAt": true
       },
       "tier": "T1",
       "owner_entity_id": "dji",

@@ -1,5 +1,6 @@
 // The worker watchdog, run from the api process (the worker cannot report its own death). It keeps its
 // state in settings and sends its own alerts.
+import { checkAlertMail } from "./alert-mail.ts";
 import { sql } from "../db.ts";
 import { wakeAgent, flushAgentEvents } from "../notify/agent.ts";
 import { formatAlert, formatRecovery, sendAlert, type Finding } from "../notify/feishu.ts";
@@ -23,6 +24,16 @@ const WORKER_DOWN: Finding = {
  * again at the next check; the lock keeps two api processes (two overlap during a deploy) from both sending.
  */
 export async function checkWorkerHeartbeat(): Promise<void> {
+  const [beat] = await sql<{ updated_at: Date }[]>`SELECT updated_at FROM settings WHERE key = 'heartbeat.worker'`;
+  if (beat) {
+    const now = Date.now();
+    const age = now - beat.updated_at.getTime();
+    await checkAlertMail("worker", age > WORKER_STALE_MS ? [{
+      key: "worker", issue: "后台处理服务停止", level: "now", since: beat.updated_at.getTime(),
+      impact: "采集、评分、日报和推送暂停", evidence: `worker 心跳中断 ${Math.floor(age / 60_000)} 分钟`,
+      action: "在后台核对任务和心跳，检查 worker 进程与数据库连接",
+    }] : [], now).catch(() => console.warn("Worker email check failed"));
+  }
   const wentDown = await sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtext('watchdog.worker'))`;
     const [hb] = await tx<{ updated_at: Date }[]>`SELECT updated_at FROM settings WHERE key = 'heartbeat.worker'`;

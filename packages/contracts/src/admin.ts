@@ -38,6 +38,7 @@ export type Timestamp = string & { readonly [iso]: true };
 export type BeforeJson<T> = T extends Timestamp ? string | Date : T extends readonly (infer U)[] ? BeforeJson<U>[] : T extends object ? { [K in keyof T]: BeforeJson<T[K]> } : T;
 
 export interface AdminMe {
+  overview?: boolean;
   name: string;
   csrf: string;
   dev: boolean;

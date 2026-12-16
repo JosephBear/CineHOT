@@ -18,7 +18,8 @@ export { pageHeaders as headers } from "../lib/api.server";
 export const { clientLoader, shouldRevalidate } = pageReuse<typeof loader>();
 
 export async function loader({ request }: { request: Request }) {
-  return cachedPage(300, await apiGet<TopicsResponse>("/api/site/topics", { signal: request.signal }));
+  const data = await apiGet<TopicsResponse>("/api/site/topics", { signal: request.signal });
+  return cachedPage(300, { ...data, education: process.env.EDUCATION_ENABLED === "true" });
 }
 
 export function meta({ loaderData }: Route.MetaArgs) {
@@ -97,7 +98,7 @@ function TopicCard({ t }: { t: TopicSummary }) {
 }
 
 export default function TopicsPage() {
-  const { groups, topics } = useLoaderData<typeof loader>();
+  const { groups, topics, education } = useLoaderData<typeof loader>();
   return (
     <div className="pb-10">
       <PhoneBar back={{ to: "/more", label: "我的" }} title="主题" />
@@ -107,6 +108,11 @@ export default function TopicsPage() {
           {`按${groups.map((g) => g.name).join("、")}浏览 `}
           <span className="num">{topics.length}</span> 个主题，追踪最新精选与重要进展。
         </p>
+        {education && (
+          <IntentLink to="/education" className="mt-2 inline-flex items-center gap-1 py-2 text-[14px] font-medium text-accent hover:underline">
+            影像教育资料库与教学专题 <IconChevronRight size={15} />
+          </IntentLink>
+        )}
       </header>
       {groups.map((g) => (
         <section key={g.key} aria-labelledby={`topics-${g.key}`} className="pt-8">

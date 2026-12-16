@@ -102,6 +102,49 @@ async function selectedItem() {
   return id;
 }
 
+test("an early selection job waits for release without reserving the target", async (t) => {
+  const articleId = await selectedItem();
+  const release = new Date(Date.now() + 60_000);
+  await sql`UPDATE publications SET visible_after = ${release} WHERE article_id = ${articleId}`;
+  const before = requests.length;
+  t.mock.timers.enable({ apis: ["Date"], now: +release - 1 });
+  const result = await pushSelected(articleId);
+  assert.equal(result.status, "retry");
+  assert.equal(+result.after, +release);
+  assert.equal(requests.length, before);
+  assert.equal((await sql`SELECT 1 FROM deliveries WHERE subject_id = ${articleId}`).length, 0);
+  t.mock.timers.tick(1);
+  assert.equal((await pushSelected(articleId)).status, "pushed");
+  assert.equal(requests.length, before + 1);
+});
+
+test("manual recovery preserves a failed selection until it can be sent", async (t) => {
+  const articleId = await selectedItem();
+  const id = await delivery("failed");
+  const release = new Date(Date.now() + 60_000);
+  await sql`UPDATE deliveries SET subject_kind = 'selected', subject_id = ${articleId} WHERE id = ${id}`;
+  await sql`UPDATE publications SET visible_after = ${release} WHERE article_id = ${articleId}`;
+  const before = await state(id);
+  const count = requests.length;
+  t.mock.timers.enable({ apis: ["Date"], now: +release - 1 });
+  await assert.rejects(resendDelivery(id), /不再|未到/);
+  assert.deepEqual(await state(id), before);
+  assert.equal(requests.length, count);
+  t.mock.timers.tick(1);
+  assert.equal((await resendDelivery(id)).status, "sent");
+  assert.equal(requests.length, count + 1);
+});
+
+test("an early selection job does not schedule expired or withdrawn cards", async () => {
+  const articleId = await selectedItem();
+  const before = requests.length;
+  await sql`UPDATE publications SET visible_after = timeline_at + interval '13 hours' WHERE article_id = ${articleId}`;
+  assert.equal((await pushSelected(articleId)).status, "skipped");
+  await sql`UPDATE publications SET visible_after = timeline_at + interval '1 hour', visibility = 'withdrawn' WHERE article_id = ${articleId}`;
+  assert.equal((await pushSelected(articleId)).status, "skipped");
+  assert.equal(requests.length, before);
+});
+
 test("a withdrawn selected item cannot be sent through manual recovery", async () => {
   const articleId = await selectedItem();
   const id = await delivery();

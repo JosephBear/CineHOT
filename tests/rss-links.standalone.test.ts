@@ -4,7 +4,38 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { after, test } from "node:test";
 import { config } from "@aihot/backend/config";
-import { fetchRss } from "@aihot/backend/sources/rss";
+import { fetchRss, parseRss } from "@aihot/backend/sources/rss";
+import { pageFetchable } from "@aihot/backend/content/extract";
+
+const indexUrl = "https://news.google.com/rss/search?q=site:www.studio.example/news/+when:3d";
+const article = "https://news.google.com/rss/articles/123?oc=5";
+const indexedItem = (publisher: string, link = article, date = "Mon, 14 Dec 2026 12:20:00 GMT") =>
+  `<item><title>Behind the scenes</title><link>${link}</link><source url="${publisher}">Studio</source><pubDate>${date}</pubDate>
+   <description>Index excerpt</description><content:encoded>${"Unverified text ".repeat(40)}</content:encoded></item>`;
+function readIndex(items: string, responseUrl = indexUrl) {
+  return parseRss({ config: { feedUrl: indexUrl, summaryIsBody: true }, participation_mode: "editorial" } as never,
+    `<rss><channel><title>Studio</title>${items}</channel></rss>`, responseUrl);
+}
+
+test("single-site indexes verify attribution, date and article URL, and never turn index copy into a body", () => {
+  const good = "https://studio.example";
+  const result = readIndex(indexedItem(good) + indexedItem("https://studio.example.invalid")
+    + indexedItem("") + indexedItem("https://studio.example@elsewhere.example")
+    + indexedItem(good, "https://news.google.com/search") + indexedItem(good, "https://other.example/rss/articles/abc")
+    + indexedItem(good, article, "unknown"));
+  assert.equal(result.length, 1);
+  assert.equal(result[0]!.publishedAt?.toISOString(), "2026-12-14T12:20:00.000Z");
+  assert.equal(result[0]!.bodyStatus, "unconfirmed");
+  assert.equal(result[0]!.bodyText, null);
+  assert.equal(result[0]!.excerpt, "Index excerpt");
+  assert.equal(pageFetchable(article, "rss"), false);
+  assert.equal(pageFetchable("https://studio.example/rss/articles/123", "rss"), true);
+});
+test("unexpected index redirects and total attribution failure surface a feed error, empty editions stay valid", () => {
+  assert.deepEqual(readIndex(""), []);
+  assert.throws(() => readIndex(indexedItem("https://unrelated.example")), /publisher/i);
+  assert.throws(() => readIndex(indexedItem("https://studio.example"), "https://studio.example/feed"), /index/i);
+});
 
 const entry = (links: string, base = "") => `<entry${base}><id>urn:test:entry</id><title>Research update</title><updated>2026-10-01T00:00:00Z</updated>${links}</entry>`;
 const feed = (entries: string, base = "") => `<feed xmlns="http://www.w3.org/2005/Atom"${base}><id>urn:test:feed</id><title>News</title><updated>2026-10-01T00:00:00Z</updated><author><name>Publisher</name></author>${entries}</feed>`;
