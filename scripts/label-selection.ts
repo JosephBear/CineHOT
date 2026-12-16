@@ -18,7 +18,7 @@ import { admitListing } from "@aihot/backend/sources/filters";
 import { pageFetchable, readable } from "@aihot/backend/content/extract";
 import { guardedFetch } from "@aihot/backend/lib/http-fetch";
 import type { Candidate, SourceRow } from "@aihot/backend/sources/types";
-import { SELECTION } from "@aihot/industry/selection";
+import { itemSelectionThreshold, SELECTION } from "@aihot/industry/selection";
 
 const DIR = new URL("../.data/labeling/", import.meta.url);
 const ITEMS = new URL("items.json", DIR);
@@ -34,7 +34,7 @@ interface Item {
   title: string; url: string; publishedAt: string; language: "zh" | "en"; body: string; bodySource: "feed" | "page" | "excerpt";
   split: "development" | "holdout";
   /** The site's own judgement when the item came from the database: mean score (null when the prefilter refused it). */
-  stored?: { score: number | null; selected: boolean };
+  stored?: { itemType?: string | null; score: number | null; selected: boolean };
   /** The site's Chinese title and summary, shown so English items read faster (null where the model never wrote one). */
   zh?: { title: string | null; summary: string | null };
 }
@@ -130,14 +130,14 @@ async function collectDb() {
   const days = arg("days", 60), max = arg("max", 400);
   const t = SELECTION.thresholds.T1 ?? 32;
   const rows = await sql<Array<{ id: string; source_id: string; source_name: string; kind: string; tier: string | null; tags: string[]; title: string; url: string;
-    published_at: Date | null; discovered_at: Date; body: string | null; score: number | null; selected: boolean; band: number;
+    published_at: Date | null; discovered_at: Date; body: string | null; score: number | null; item_type: string | null; selected: boolean; band: number;
     title_zh: string | null; summary_zh: string | null }>>`
     WITH latest AS (
-      SELECT DISTINCT ON (an.article_id) an.article_id, an.score, an.selected, an.relevance, an.title_zh, an.summary_zh
+      SELECT DISTINCT ON (an.article_id) an.article_id, an.score, an.output->>'itemType' AS item_type, an.selected, an.relevance, an.title_zh, an.summary_zh
       FROM analyses an ORDER BY an.article_id, an.input_revision DESC),
     banded AS (
       SELECT a.id::text, a.source_id, s.name AS source_name, s.kind, s.tier, coalesce(s.tags, '{}') AS tags, a.title, a.url,
-        a.published_at, a.discovered_at, coalesce(nullif(a.body_text, ''), a.excerpt) AS body, l.score, l.selected, l.title_zh, l.summary_zh,
+        a.published_at, a.discovered_at, coalesce(nullif(a.body_text, ''), a.excerpt) AS body, l.score, l.item_type, l.selected, l.title_zh, l.summary_zh,
         CASE WHEN l.score IS NULL THEN 0 WHEN l.score < ${t - 12} THEN 1 WHEN l.score < ${t + 12} THEN 2 ELSE 3 END AS band
       FROM latest l JOIN articles a ON a.id = l.article_id JOIN sources s ON s.id = a.source_id
       WHERE a.discovered_at > now() - make_interval(days => ${days}) AND NOT a.backfill AND a.title <> ''),
@@ -157,7 +157,7 @@ async function collectDb() {
     out.push({ caseId, sourceId: r.source_id, sourceName: r.source_name, sourceKind: r.kind, tier: r.tier ?? "", tags: r.tags,
       title: r.title, url: r.url, publishedAt: (r.published_at ?? r.discovered_at).toISOString(), language: language(`${r.title} ${body.slice(0, 2000)}`),
       body, bodySource: "page", split: parseInt(hash(caseId).slice(0, 8), 16) % 4 === 0 ? "holdout" : "development",
-      stored: { score: r.score === null ? null : Number(r.score), selected: r.selected }, zh: { title: r.title_zh, summary: r.summary_zh } });
+      stored: { itemType: r.item_type, score: r.score === null ? null : Number(r.score), selected: r.selected }, zh: { title: r.title_zh, summary: r.summary_zh } });
   }
   writeAtomic(ITEMS, JSON.stringify(out, null, 1));
   console.log(`${out.length} items → .data/labeling/items.json (${rows.length} judged articles in the last ${days} days)`);
@@ -186,20 +186,20 @@ function offline() {
   for (const { split, n, rows } of offlineTable(items, labels, Array.from({ length: 21 }, (_, k) => 20 + 2 * k))) {
     console.log(`\n${split}: ${n} labeled (select/reject) cases from the database`);
     console.log("threshold  precision  recall  F1     picked");
-    for (const r of rows) console.log(`${String(r.threshold).padEnd(10)} ${r.precision.toFixed(2).padEnd(10)} ${r.recall.toFixed(2).padEnd(7)} ${r.f1.toFixed(2).padEnd(6)} ${r.picked}${r.threshold === current ? "  ← now" : ""}`);
+    for (const r of rows) console.log(`${String(r.threshold).padEnd(10)} ${r.precision.toFixed(2).padEnd(10)} ${r.recall.toFixed(2).padEnd(7)} ${r.f1.toFixed(2).padEnd(6)} ${r.picked}${r.threshold === current ? "  ← base" : ""}`);
   }
   // Where the current threshold goes wrong, by source: a few off-topic sources are cheaper to fix than the prompt.
   const wrong = new Map<string, { fp: number; fn: number }>();
   for (const i of items) {
     const l = labels[i.caseId];
     if (!i.stored || !l || l.decision === "either") continue;
-    const picked = i.stored.score !== null && i.stored.score >= current, gold = l.decision === "select";
+    const picked = i.stored.score !== null && i.stored.score >= itemSelectionThreshold(current, i.stored.itemType, i.sourceId), gold = l.decision === "select";
     if (picked === gold) continue;
     const w = wrong.get(i.sourceName) ?? { fp: 0, fn: 0 };
     if (picked) w.fp++; else w.fn++;
     wrong.set(i.sourceName, w);
   }
-  console.log(`\nmistakes at ${current}, by source (false picks / misses):`);
+  console.log(`\nmistakes at item floors (base ${current}), by source (false picks / misses):`);
   for (const [name, w] of [...wrong].sort((a, b) => b[1].fp + b[1].fn - a[1].fp - a[1].fn)) console.log(`  ${name}: ${w.fp} / ${w.fn}`);
 }
 
@@ -209,7 +209,7 @@ function exportGold() {
   const lines = items.filter((i) => labels[i.caseId]).map((i) => JSON.stringify({
     caseId: i.caseId,
     material: { title: i.title, originalTitle: null, publishedAt: i.publishedAt, sourceName: i.sourceName, bodyZh: i.language === "zh" ? i.body : null, bodyOriginal: i.language === "zh" ? null : i.body },
-    sourceFacts: { sourceKind: i.sourceKind, sourceTier: i.tier, firstParty: i.tier === "T1", language: i.language },
+    sourceFacts: { sourceId: i.sourceId, itemType: i.stored?.itemType, sourceKind: i.sourceKind, sourceTier: i.tier, firstParty: i.tier === "T1", language: i.language },
     samplingContext: { benchmarkSplit: i.split, samplingStratum: i.tags.find((t) => t !== "官方") ?? i.tier },
     gold: { decision: labels[i.caseId]!.decision },
   }));

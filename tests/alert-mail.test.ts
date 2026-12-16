@@ -5,6 +5,7 @@ import { closeDb, sql } from "@aihot/backend/db";
 import { getBoss, stopBoss } from "@aihot/backend/jobs/queue";
 import { checkAlerts } from "@aihot/backend/operations/alerts";
 import { checkWorkerHeartbeat } from "@aihot/backend/operations/watch";
+import { beijingDate } from "@aihot/contracts/time";
 
 const messages: { to: string; subject: string; text: string; id: string }[] = [];
 let response: unknown;
@@ -223,9 +224,14 @@ test("a missing disk sample still exposes an interrupted send for reconciliation
   assert.equal(messages.length,1);
 });
 
-test("a slow source with successful fetches stays quiet until the public list lags behind actual input", async () => {
+test("a slow source with successful fetches stays quiet until the public list lags behind actual input", async (t) => {
   const { upsertMaterial } = await import("@aihot/backend/content/materials");
   const now = Date.now();
+  // Isolate list freshness from the daily deadline, even when run after today's edition is due.
+  const today = beijingDate(now);
+  await sql`INSERT INTO reports (kind,key,window_start,window_end,content,generated_at)
+    VALUES ('daily',${today},now()-interval '1 day',now(),'{}',now())`;
+  t.after(async () => { await sql`DELETE FROM reports WHERE kind='daily' AND key=${today}`; });
   process.env.COLLECT_ENABLED = "true";
   process.env.MODEL_CALLS_ENABLED = "true";
   process.env.ALERT_THRESHOLDS_ENABLED = "true";

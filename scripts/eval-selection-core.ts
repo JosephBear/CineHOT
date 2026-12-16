@@ -20,6 +20,8 @@ const GoldRow = z.object({
     bodyOriginal: nullableString,
   }),
   sourceFacts: z.object({
+    sourceId: nonEmpty.optional(),
+    itemType: nullableString,
     sourceKind: nonEmpty,
     sourceTier: nullableString.transform((value) => value ?? undefined),
     firstParty: z.boolean().optional(),

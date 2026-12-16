@@ -14,7 +14,7 @@ import { describePublicationTime } from "../sources/dates.ts";
 import { z } from "zod";
 import { CATEGORY_KEYS } from "@aihot/contracts/taxonomy";
 import { CATEGORIES } from "@aihot/industry/taxonomy";
-import { SELECTION } from "@aihot/industry/selection";
+import { itemSelectionThreshold, SELECTION } from "@aihot/industry/selection";
 import { isNewsIndexLink } from "@aihot/industry/news-index";
 import { ITEM_COPY } from "@aihot/site";
 import { sql } from "../db.ts";
@@ -527,6 +527,9 @@ export async function runAnalysis(a: AnalyzeInputArticle, opts: StepOpts = {}): 
       ? { kind: "verbatim", model: null, titleZh: original.title, summaryZh: original.summary ?? "", reasonZh: null, receiptIds: [], reused: true }
       : await mendWording(a, understood ?? (await runSummarize(a, opts)), opts);
     const writing = understood === null ? { ...baseWriting, understandRefused: true } : baseWriting;
+    // Item type is only available after writing. Keep the raw scores and the choice of writer
+    // unchanged, then use and persist the same effective floor for this item.
+    if (scores) scores = { ...scores, threshold: itemSelectionThreshold(scores.threshold, writing.itemType, a.source.id) };
     return { prefilter, scores, writing, structure: s.value };
   } finally {
     // A score/writing error or deploy must not let the job finish while a paid structure request

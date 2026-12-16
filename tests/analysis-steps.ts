@@ -3,6 +3,7 @@
 // test that recognises a request by its whole prompt and scores against the pack's threshold keeps
 // working when a site rewrites the prompts and recalibrates the thresholds for its own industry.
 import { MEND_SYSTEM, SCORE_SYSTEM, selectionThreshold, STRUCTURE_SYSTEM } from "@aihot/backend/editorial/analyze";
+import { itemSelectionThreshold } from "@aihot/industry/selection";
 import { PREFILTER_SYSTEM, UNDERSTAND_SYSTEM } from "@aihot/backend/editorial/writing";
 
 export type AnalysisStep = "prefilter" | "score" | "structure" | "understand" | "summarize" | "wording";
@@ -20,5 +21,5 @@ export function analysisStep(body: string): AnalysisStep {
   return step;
 }
 
-/** Both score calls at the T1 threshold: material from a T1 source is selected, with this mean score. */
-export const SELECTING_SCORE = selectionThreshold({ tier: "T1" })!;
+/** A score that qualifies the gear releases used by the recovery and worker fixtures. */
+export const SELECTING_SCORE = itemSelectionThreshold(selectionThreshold({ tier: "T1" })!, "gear_release");
