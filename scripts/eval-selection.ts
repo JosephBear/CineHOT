@@ -1,6 +1,6 @@
 // Checks the selection against your own labelled samples (a "gold set"): each case runs the site's
 // selection steps (editorial/analyze.ts) — the prefilter, then the score prompt twice with every model in
-// --models, the two scores deciding against the case's tier threshold (gold cases carry no source class) — and is compared with your
+// --models, applying item and source floors when the case includes them — and is compared with your
 // decision. A threshold sweep shows what another threshold would have done. The gold file has one case
 // per line as eval-selection-core.ts describes; lines starting with // are skipped.
 // Usage: node --env-file=.env scripts/eval-selection.ts [--gold .data/gold.jsonl] [--models default,deepseek-flash] [--n 200] [--split all] [--label "..."]
@@ -10,6 +10,7 @@ import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { DEPLOYMENT } from "@aihot/site";
+import { itemSelectionThreshold } from "@aihot/industry/selection";
 import { REPO_ROOT } from "@aihot/backend/config";
 import { closeDb } from "@aihot/backend/db";
 import {
@@ -74,7 +75,7 @@ function toInput(r: SelectionGoldRow): AnalyzeInputArticle {
 
 /**
  * A case as the site's rules leave it: `relevance` is what the prefilter (or missing material) decided,
- * `scores` the two scores held against the case's tier threshold. The eval writes no reader-facing copy;
+ * `scores` the two scores held against the case's effective threshold. The eval writes no reader-facing copy;
  * an item past the prefilter is taken as written up, as the site writes one for every such item.
  */
 interface Outcome {
@@ -85,7 +86,7 @@ interface Outcome {
   error: string | null;
 }
 
-/** The site's decision for the case, at its tier threshold or at `threshold`; null when the case failed. */
+/** The site's decision at the item's threshold or a uniform sweep threshold. Null when the case failed. */
 const decide = (x: Outcome, threshold?: number): SelectionDecision | null =>
   x.error !== null ? null : x.relevance === "pass" && scoresSelect(x.scores, threshold) ? "select" : "reject";
 
@@ -107,8 +108,9 @@ for (const model of models) {
     try {
       const prefilter = await runSelectionPrefilter(input, {}, (id) => receiptIds.push(id));
       if (prefilter.label === "BLOCK") return outcome("block");
-      const threshold = selectionThreshold(input.source);
-      if (threshold === null) return outcome("pass");
+      const base = selectionThreshold(input.source);
+      if (base === null) return outcome("pass");
+      const threshold = itemSelectionThreshold(base, r.sourceFacts.itemType, r.sourceFacts.sourceId);
 
       const key = buildScoreInput(input);
       let request = scoreRequests.get(key);

@@ -17,7 +17,7 @@ import { isPoolEligible } from "@aihot/backend/publication/rules";
 import { getBoss, QUEUES, stopBoss } from "@aihot/backend/jobs/queue";
 import { compactAnswerFirstSummary, enforceIdentity, MAX_BODY_CHARS, parseTranslateOutput } from "@aihot/backend/editorial/writing";
 import { READER_WORDING } from "@aihot/industry/wording";
-import { SELECTION } from "@aihot/industry/selection";
+import { itemSelectionThreshold, SELECTION } from "@aihot/industry/selection";
 import { ITEM_TYPES } from "@aihot/industry/taxonomy";
 
 const T = tag();
@@ -76,7 +76,7 @@ const provider = await stub(async (_hit, req) => {
   }
   if (step === "understand") {
     if (marker === "SENSITIVE") return new Reply(400, { contentFilter: [{ level: 1, role: "user" }], error: { code: "1301", message: "系统检测到输入或生成内容可能包含不安全或敏感内容" } });
-    return answer({ itemType: "gear_release", authorRole: "principal", tags: ["器材发布", "后期/流程", "镜头", "不存在的标签"], editorialJudgment: `理由 ${marker}`, titleZh: `理解标题 ${marker}`, summaryZh: `理解摘要 ${marker}。第二句补充一个关键数字。` });
+    return answer({ itemType: marker.startsWith("BOUNDARY") ? "industry_event" : "tutorial_explainer", authorRole: "principal", tags: ["器材发布", "后期/流程", "镜头", "不存在的标签"], editorialJudgment: `理由 ${marker}`, titleZh: `理解标题 ${marker}`, summaryZh: `理解摘要 ${marker}。第二句补充一个关键数字。` });
   }
   if (step === "structure") {
     if (marker === "BAD_STRUCT") return answer("invalid output");
@@ -162,6 +162,37 @@ test("an invalid second score cannot select an article and retries only that sco
   assert.equal(calls("MALFORMED").filter(s => s === "score").length, 3);
 });
 
+test("selection applies item and source floors without changing scores or buying extra calls", async () => {
+  const sourceId = "rss-variety-film";
+  await sql`INSERT INTO sources (id, name, kind, tier, participation_mode, next_fetch_at)
+    VALUES (${sourceId}, 'Changed display name', 'rss', 'T1', 'editorial', '2100-01-01')`;
+  for (const second of [49, 50]) {
+    const marker = `BOUNDARY${second}`;
+    MARKERS.push(marker);
+    scoreAnswers[marker] = [50, second];
+    const id = await article(marker, { sourceId });
+    await analyzeArticle(id);
+    const saved = await row(id);
+    assert.deepEqual([saved.output.threshold, saved.output.scores, saved.selected],
+      [50, [50, second], second === 50]);
+    assert.equal(calls(marker).length, 5);
+  }
+});
+
+test("only events and opinion receive source adjustments and higher base floors always win", () => {
+  assert.equal(itemSelectionThreshold(24, "industry_event", SOURCE), 46);
+  assert.equal(itemSelectionThreshold(24, "opinion_analysis", SOURCE), 42);
+  assert.equal(itemSelectionThreshold(60, "industry_event", "rss-cartoonbrew"), 60);
+  for (const id of ["rss-variety-film", "rss-cartoonbrew", "rss-yt-higgsfield"]) {
+    assert.equal(itemSelectionThreshold(24, "industry_event", id), 50);
+    assert.equal(itemSelectionThreshold(24, "opinion_analysis", id), 46);
+    for (const type of ["gear_release", "software_release"]) assert.equal(itemSelectionThreshold(24, type, id), 40);
+    for (const type of ["tutorial_explainer", "workflow_or_tool", "tech_paper", undefined]) {
+      assert.equal(itemSelectionThreshold(24, type, id), 24);
+    }
+  }
+});
+
 test("a selected item: prefilter, two scores, the content understanding and the structure", async () => {
   assert.ok(FLOOR >= 4 && FLOOR < T1 && T1 <= 97, "the cases need the understand floor below the T1 threshold, and a few points either side");
   const id = await article("CLEAR");
@@ -173,7 +204,7 @@ test("a selected item: prefilter, two scores, the content understanding and the 
   // Failure case: the writer's independent labels contradict the structural category.
   assert.deepEqual(r.tags, ["器材发布", "镜头", "ARRI"], "category and tags come from the same structural judgement, plus the verified subject tag");
   assert.deepEqual(r.subjects, ["arri"]);
-  assert.deepEqual([r.output.writer, r.output.itemType, r.output.prefilter.label, r.output.fact.title], ["understand", "gear_release", "PASS", "事实 CLEAR"]);
+  assert.deepEqual([r.output.writer, r.output.itemType, r.output.prefilter.label, r.output.fact.title], ["understand", "tutorial_explainer", "PASS", "事实 CLEAR"]);
   assert.equal(r.output.scope, "single");
   assert.equal(r.output.fact.evidence, "a maker released a lens");
   const score = requests.find((q) => q.marker === "CLEAR" && q.step === "score")!;

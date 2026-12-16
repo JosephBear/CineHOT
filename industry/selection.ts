@@ -2,7 +2,7 @@
 // 精选的门槛。评分标准本身写在 prompts/selection-score.md；这里只决定“多少分算入选”。
 // 每篇资料由评分模型独立打两次分（0–100），两次之和 ≥ 2 × 门槛才成为精选候选；
 // 确认新闻身份与新增价值后，由发布规则决定展示（见 docs/selection.md），卡片上显示两次的平均分。
-// 门槛可以按信源分级区分；本站校准后各分级相同（官方信源并不比媒体更值得先看）。改了门槛或评分提示词，
+// 分级给出基础门槛，内容理解完成后按稿件类型和信源提高下限。改了门槛或评分提示词，
 // 用 scripts/eval-selection.ts 在你自己标注的样本上重跑一遍，再决定上线（见 docs/selection.md）。
 
 export const SELECTION = {
@@ -25,8 +25,27 @@ export const SELECTION = {
   understandFloor: 20, // 须低于门槛：20–23 分的“差一点入选”仍用精选写法
   /**
    * 浏览“全部动态”（网页列表、接口和 RSS 的全部模式）只出平均分不低于这个数的资料，没评上分的照常出；搜索仍覆盖全部。
-   * 0 = 全部列出（和同步上游前一样）。本站精选门槛只有 24 分，上游 AI 站的默认 40 会把一部分精选也藏掉；
+   * 0 = 全部列出。本站精选基础门槛为 24 分，上游 AI 站的默认 40 会把一部分精选也藏掉；
    * 要设，先用标注样本看低分条目是不是噪声（docs/selection.md）。
    */
   browseFloor: 0,
 } as const;
+
+// 只收紧临界分密集的稿型。信源使用固定 ID，改显示名不影响判断。
+const stricterCommentarySources = new Set(["rss-variety-film", "rss-cartoonbrew", "rss-yt-higgsfield"]);
+
+export function itemSelectionThreshold(base: number, itemType?: string | null, sourceId?: string): number {
+  switch (itemType) {
+    case "industry_event":
+    case "opinion_analysis": {
+      const floor = itemType === "industry_event" ? 46 : 42;
+      const extra = sourceId && stricterCommentarySources.has(sourceId) ? 4 : 0;
+      return Math.max(base, floor + extra);
+    }
+    case "gear_release":
+    case "software_release":
+      return Math.max(base, 40);
+    default:
+      return base;
+  }
+}
