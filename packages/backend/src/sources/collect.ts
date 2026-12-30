@@ -12,6 +12,7 @@ import { runOwner } from "../jobs/runs.ts";
 import { queueProcessing } from "../jobs/content.ts";
 import { BudgetExceededError, completeReceipt } from "../providers/receipts.ts";
 import { fetchRss } from "./rss.ts";
+import { YouTubeFeedUnavailable } from "./listing-fetch.ts";
 import { fetchDetail, fetchWebList, isCallToActionTitle, needsTitle, type DetailNeed } from "./web-list.ts";
 import { unsupportedConfig } from "./config-keys.ts";
 import { admitListing, filterPublicationWindow } from "./filters.ts";
@@ -296,12 +297,17 @@ async function store(sourceId: string, kind: string, candidates: CollectionCandi
   return { created, revised };
 }
 
-/**
- * The end of a fetch run, on the run and on its source. Success marks the source healthy and due again
- * one interval later. A failure counts toward "failing" (5 in a row) and waits longer after each one,
- * up to six hours, never sooner than its configured interval; a full budget is not the source's failure: it waits 15 minutes and counts nothing.
- */
-async function recordFetch(db: Db, sourceId: string, runId: number, run: { found: number; created: number; detail: object | null } & ({ cursor: Record<string, unknown> } | { error: string; budget: boolean })): Promise<void> {
+// Spread two short retries across channels, then wait at least an hour between attempts.
+function youtubeDelay(source: SourceRow, error: YouTubeFeedUnavailable): number {
+  const offset = parseInt(sha256(source.id).slice(0, 6), 16) % 10;
+  const delay = source.fail_count === 0 ? 10 + Math.floor(offset / 2)
+    : source.fail_count === 1 ? 30 + offset : Math.max(source.interval_minutes, 60) + offset;
+  return Math.max(delay, error.retryAfterMinutes);
+}
+
+/** Success resumes the configured interval. Ordinary failures back off to six hours.
+ * A full budget waits 15 minutes and does not count as a source failure. */
+async function recordFetch(db: Db, sourceId: string, runId: number, run: { found: number; created: number; detail: object | null } & ({ cursor: Record<string, unknown> } | { error: string; budget: boolean; retryMinutes?: number })): Promise<void> {
   const detail = run.detail ? db.json(run.detail as never) : null;
   if ("cursor" in run) {
     const changed = await db`UPDATE fetch_runs SET status = 'ok', finished_at = now(), found_count = ${run.found}, new_count = ${run.created},
@@ -322,7 +328,8 @@ async function recordFetch(db: Db, sourceId: string, runId: number, run: { found
       fail_count = CASE WHEN ${run.budget} THEN fail_count ELSE fail_count + 1 END,
       last_error = ${run.error},
       health = CASE WHEN NOT enabled THEN 'paused' WHEN ${run.budget} THEN health WHEN fail_count + 1 >= 5 THEN 'failing' ELSE 'degraded' END,
-      next_fetch_at = now() + make_interval(mins => CASE WHEN ${run.budget} THEN 15 ELSE GREATEST(interval_minutes, LEAST(interval_minutes * (fail_count + 2), 360)) END),
+      next_fetch_at = now() + make_interval(mins => CASE WHEN ${run.budget} THEN 15 ELSE
+        coalesce(${run.retryMinutes ?? null}::int, GREATEST(interval_minutes, LEAST(interval_minutes * (fail_count + 2), 360))) END),
       updated_at = now()
     WHERE id = ${sourceId}`;
 }
@@ -432,7 +439,10 @@ export async function collectSource(sourceId: string, opts: { force?: boolean; x
       throw error;
     }
     const message = String(error instanceof Error ? error.message : error).slice(0, 1000);
-    await sql.begin(tx => recordFetch(tx, sourceId, run!.id, { found, created, detail: null, error: message, budget: error instanceof BudgetExceededError }));
+    const retryMinutes = source.kind === "rss" && error instanceof YouTubeFeedUnavailable ? youtubeDelay(source, error) : undefined;
+    await sql.begin(tx => recordFetch(tx, sourceId, run!.id, {
+      found, created, detail: retryMinutes ? { retryMinutes } : null, retryMinutes, error: message, budget: error instanceof BudgetExceededError,
+    }));
     return { sourceId, status: "failed", found, created, revised, error: message };
   }
 }
@@ -565,7 +575,9 @@ export async function scheduleDueSources(): Promise<{ enqueued: number; shards: 
   let enqueued = 0;
   for (const r of rows) {
     if (await enqueue(QUEUES.fetchSource, { sourceId: r.id }, { singletonKey: r.id })) enqueued += 1;
-    await sql`UPDATE sources SET next_fetch_at = now() + interval '10 minutes' WHERE id = ${r.id}`;
+    // A fast worker may already have recorded success or a Retry-After while enqueue returned.
+    await sql`UPDATE sources SET next_fetch_at = now() + interval '10 minutes'
+      WHERE id = ${r.id} AND enabled AND (next_fetch_at IS NULL OR next_fetch_at <= now())`;
   }
   return { enqueued, shards: await scheduleXShards() };
 }

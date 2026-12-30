@@ -77,6 +77,27 @@ test("YouTube's intermittent 404 is retried with the same validators and accepts
   assert.equal(second.validator.etag, '"saved"');
 });
 
+test("YouTube 503 leaves the retry to the scheduler without consuming another feed response", async () => {
+  const s = source("rss", { feedUrl: youtube + channelPath });
+  const host = mockAgent.get(youtube);
+  host.intercept({ path: channelPath }).reply(503, "Service unavailable", { headers: { "Retry-After": "1800" } });
+  host.intercept({ path: channelPath }).reply(200, xml);
+  await assert.rejects(fetchRss(s), /HTTP 503/);
+  assert.equal((await fetchRss(s)).candidates.length, 1);
+});
+
+test("a different site or channel after a redirect keeps the ordinary retry policy", async () => {
+  const wrongChannel = "/feeds/videos.xml?channel_id=UC0000000000000000000000";
+  mockAgent.get(youtube).intercept({ path: channelPath }).reply(302, "", { headers: { location: youtube + wrongChannel } });
+  mockAgent.get(youtube).intercept({ path: wrongChannel }).reply(503, "");
+  mockAgent.get(youtube).intercept({ path: channelPath }).reply(200, xml);
+  assert.equal((await fetchListing(youtube + channelPath)).status, 200);
+  const other = "https://www.youtube.com.example.invalid";
+  mockAgent.get(other).intercept({ path: channelPath }).reply(503, "");
+  mockAgent.get(other).intercept({ path: channelPath }).reply(200, "ok");
+  assert.equal((await fetchListing(other + channelPath)).text(), "ok");
+});
+
 test("upstream 500 is retried once, but ordinary missing URLs and access/rate refusals are read once", async () => {
   mockAgent.get(origin).intercept({ path: "/temporary" }).reply(500, "Temporary error");
   mockAgent.get(origin).intercept({ path: "/temporary" }).reply(200, "Recovered");

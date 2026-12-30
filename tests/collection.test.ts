@@ -5,6 +5,7 @@ import { gate, Reply, stub, tag } from "./setup.ts";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { after, before, test } from "node:test";
+import { MockAgent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import { config } from "@aihot/backend/config";
 import { closeDb, sql } from "@aihot/backend/db";
 import { stopBoss, QUEUES } from "@aihot/backend/jobs/queue";
@@ -743,4 +744,73 @@ test("a storage failure in the tail does not advance the feed's validator; the r
   assert.equal(await jobs(id), 61);
   assert.equal((await collectSource(id)).found, 0);
   assert.equal(listing.requests.at(-1)!.status, 304);
+});
+
+test("a YouTube channel 503 backs off in stages, keeps its validator and honours Retry-After", async () => {
+  const previous = getGlobalDispatcher();
+  const proxy = config.egressProxyUrl;
+  const agent = new MockAgent();
+  agent.disableNetConnect();
+  setGlobalDispatcher(agent);
+  config.egressProxyUrl = null;
+  try {
+    const path = "/feeds/videos.xml?channel_id=UCV03SRZXJEz-hchIAogeJOg";
+    const add = async (host: string) => {
+      const id = `rss-yt-${tag()}`;
+      await sql`INSERT INTO sources (id,name,kind,config,interval_minutes,cursor)
+        VALUES (${id},${id},'rss',${sql.json({ feedUrl: host + path })},60,${sql.json({ initializedAt: new Date().toISOString() })})`;
+      return id;
+    };
+    const schedule = async (id: string) => (await sql`
+      SELECT fail_count, health, next_fetch_at, extract(epoch FROM (next_fetch_at - last_fetch_at))::int AS seconds
+      FROM sources WHERE id=${id}`)[0]!;
+
+    const youtube = "https://www.youtube.com";
+    const id = await add(youtube);
+    const pool = agent.get(youtube);
+    pool.intercept({ path }).reply(200, '<feed xmlns="http://www.w3.org/2005/Atom"><title>Channel</title></feed>',
+      { headers: { etag: '"saved"' } });
+    assert.equal((await collectSource(id)).status, "ok");
+    const saved = await cursor(id);
+    assert.equal(saved.rss.etag, '"saved"');
+
+    let statusCode = 503;
+    let retryAfter: string | undefined;
+    pool.intercept({ path, headers: { "if-none-match": '"saved"' } }).reply(() => ({
+      statusCode, responseOptions: { headers: retryAfter ? { "retry-after": retryAfter } : {} },
+    })).persist();
+    for (const [failures, min, max] of [[1, 10, 14], [2, 30, 39], [3, 60, 69], [4, 60, 69]]) {
+      assert.equal((await collectSource(id)).status, "failed");
+      const row = await schedule(id);
+      assert.equal(row.fail_count, failures);
+      assert.ok(row.seconds >= min * 60 && row.seconds <= max * 60, `failure ${failures}: ${row.seconds}s`);
+      assert.deepEqual(await cursor(id), saved);
+    }
+
+    statusCode = 304;
+    const recovered = await collectSource(id);
+    assert.deepEqual([recovered.status, recovered.created, recovered.revised], ["ok", 0, 0]);
+    const row = await schedule(id);
+    assert.deepEqual([row.fail_count, row.health, row.seconds], [0, "ok", 3600]);
+    assert.equal((await cursor(id)).initializedAt, saved.initializedAt);
+    assert.equal((await cursor(id)).rss.etag, '"saved"');
+
+    statusCode = 503;
+    retryAfter = "1245";
+    assert.equal((await collectSource(id)).status, "failed");
+    assert.ok((await schedule(id)).seconds >= 1245);
+    retryAfter = new Date(Date.now() + 48 * 60_000).toUTCString();
+    assert.equal((await collectSource(id)).status, "failed");
+    assert.ok((await schedule(id)).next_fetch_at.getTime() >= Date.parse(retryAfter));
+
+    const other = "https://www.youtube.com.evil.invalid";
+    const ordinary = await add(other);
+    agent.get(other).intercept({ path }).reply(503, "").persist();
+    assert.equal((await collectSource(ordinary)).status, "failed");
+    assert.equal((await schedule(ordinary)).seconds, 7200);
+  } finally {
+    config.egressProxyUrl = proxy;
+    setGlobalDispatcher(previous);
+    await agent.close();
+  }
 });
