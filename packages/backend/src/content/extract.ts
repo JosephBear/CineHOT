@@ -6,7 +6,8 @@ import { DEPLOYMENT } from "@aihot/site";
 import { isNewsIndexLink } from "@aihot/industry/news-index";
 import { sql } from "../db.ts";
 import { guardedFetch, languageHeaders } from "../lib/http-fetch.ts";
-import { assertPageContent, contentDocument, UnavailablePageError } from "../lib/page-content.ts";
+import { shutdownSignal } from "../lib/shutdown.ts";
+import { assertPageContent, contentDocument, limitInlineImages, UnavailablePageError } from "../lib/page-content.ts";
 import { escapeXml, stripTags } from "../lib/text.ts";
 import { isVideoPageUrl } from "../lib/video-url.ts";
 import { jinaRead } from "../providers/jina.ts";
@@ -18,6 +19,7 @@ import { onlyXArticleLink, xArticleText } from "../sources/x.ts";
 import { sanitizeBody, trimTrailingChrome } from "./sanitize.ts";
 import { contentHash, fillPublicationTime, reviseMaterial, updatePresentation, type MediaItem } from "./materials.ts";
 import { markdownBody } from "./markdown.ts";
+import { parseIsolated, PageParserError } from "./page-parser.ts";
 import { articleCover, declaredCover, hasPicture, type Cover } from "./cover.ts";
 
 export interface ExtractedBody {
@@ -323,11 +325,17 @@ export function pagePublicationDate(document: Doc, utcOffset?: string): Publicat
 /** The page's article, read under its source's rules (pageRules); null for an error page or no article. */
 export function readable(html: string, url: string, rules: PageRules = {}): ExtractedBody | null {
   if (isVideoPageUrl(url)) return null;
-  try { return readableDocument(contentDocument(html), url, rules); }
+  try { return readableDocument(articleDocument(html).document, url, rules); }
   catch (error) {
     if (error instanceof UnavailablePageError) return null;
     throw error;
   }
+}
+
+export function articleDocument(html: string) {
+  const document = contentDocument(html);
+  if (document.querySelectorAll("*").length > 50_000) throw new UnavailablePageError("too many page elements");
+  return { document, reduced: limitInlineImages(document) };
 }
 
 const collapsed = (s: string | null | undefined) => (s ?? "").replace(/\s+/g, " ").trim();
@@ -798,6 +806,21 @@ export function readableDocument(document: Doc, url: string, rules: PageRules = 
   return { html: clean, text, images, via: "readability", ...date, cover: hasPicture(clean) ? null : declared };
 }
 
+/** Run only in the bounded parser for live pages. No fetch, database access or paid fallback here. */
+export function parseBody(input: string, format: "html" | "text" | "markdown", url: string, rules: PageRules): ExtractedBody | null {
+  if (format === "html") return readable(input, url, rules);
+  if (format === "text") {
+    const text = input.trim();
+    if (text.length < MIN_BODY_CHARS) return null;
+    assertPageContent("", text);
+    return { html: `<pre>${escapeXml(text)}</pre>`, text, images: [], via: "text" };
+  }
+  const html = markdownBody(input, url);
+  const text = stripTags(html);
+  if (text.length < MIN_BODY_CHARS) return null;
+  return { html, text, images: [], via: "jina" };
+}
+
 export async function extractFromUrl(url: string, subject: string, rules: PageRules = {}, opts: { paidFallback?: boolean } = {}): Promise<ExtractedBody | null> {
   if (isVideoPageUrl(url)) return null;
   const rewrite = rules.bodyUrlPrefixRewrite;
@@ -813,17 +836,15 @@ export async function extractFromUrl(url: string, subject: string, rules: PageRu
     if (isSignInRedirect(url, res.url)) return null;
     const type = res.headers.get("content-type") ?? "";
     if (res.status === 200 && /^(?:text\/plain|text\/markdown|text\/x-(?:diff|patch))\b/i.test(type)) {
-      const text = res.text().trim();
-      if (text.length < MIN_BODY_CHARS) return null;
-      assertPageContent("", text);
-      return { html: `<pre>${escapeXml(text)}</pre>`, text, images: [], via: "text" };
+      return await parseIsolated(res.body, { format: "text", url, rules, type });
     }
     if (res.status === 200 && /html/.test(type)) {
       const pageUrl = rewritten ? url : res.url;
-      const got = readable(res.text(), pageUrl, rules);
+      const got = await parseIsolated(res.body, { format: "html", url: pageUrl, rules, type });
       if (got) read = { body: got, pageUrl };
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof PageParserError || shutdownSignal.signal.aborted) throw error;
     // fall through to Jina
   }
   // Outside the page's read: a failure of the store while checking the cover is no unreadable page.
@@ -833,10 +854,7 @@ export async function extractFromUrl(url: string, subject: string, rules: PageRu
     // The rendered text carries none of the page's metadata, so a body read this way has no cover.
     const extra = (DEPLOYMENT as { renderedArticleRemoveSelectors?: Record<string, string> }).renderedArticleRemoveSelectors?.[target.hostname];
     const page = await jinaRead(target.href, { purpose: "body_fallback", subject, removeSelector: extra ? `${PAGE_CHROME},${extra}` : PAGE_CHROME });
-    const html = markdownBody(page.markdown, url);
-    const text = stripTags(html);
-    if (text.length < MIN_BODY_CHARS) return null;
-    return { html, text, images: [], via: "jina" };
+    return await parseIsolated(Buffer.from(page.markdown), { format: "markdown", url, rules, type: "text/markdown;charset=utf-8" });
   } catch (error) {
     if (error instanceof BudgetExceededError || error instanceof UnavailablePageError) return null;
     throw error;
@@ -854,22 +872,31 @@ export function pageFetchable(url: string, sourceKind: string): boolean {
   }
 }
 
+// Re-check the reservation when committing a response: an explicit retry can replace it
+// without changing the revision. Direct maintenance reads do not own a queue reservation.
+function bodyTarget(articleId: string, revision: number, reservation?: string) {
+  const status = reservation === undefined ? sql`body_status <> 'ok'`
+    : sql`body_status = 'pending' AND processing_state = 'new' AND processing_retry_at::text = ${reservation}`;
+  return sql`id = ${articleId} AND revision = ${revision} AND ${status}`;
+}
+
 /** Fetches and stores the body of one article. Unconfirmed bodies are recorded as such. */
-export async function extractArticleBody(articleId: string): Promise<"ok" | "unconfirmed" | "skipped"> {
+export async function extractArticleBody(articleId: string, claim?: { revision: number; reserved_until: string }): Promise<"ok" | "unconfirmed" | "skipped"> {
   const [a] = await sql<{ id: string; url: string; body_status: string; revision: number; x_post: { tweetId?: string } | null; config: SourceRow["config"] }[]>`
     SELECT a.id, a.url, a.body_status, a.revision, a.x_post, s.config
     FROM articles a JOIN sources s ON s.id = a.source_id WHERE a.id = ${articleId}`;
   if (!a || a.body_status === "ok") return "skipped";
-  if (a.x_post?.tweetId) return extractXArticle(a.id, a.x_post.tweetId, a.revision);
+  if (claim && (a.revision !== claim.revision || a.body_status !== "pending")) return "skipped";
+  if (a.x_post?.tweetId) return extractXArticle(a.id, a.x_post.tweetId, a.revision, claim?.reserved_until);
   const got = await extractFromUrl(a.url, `article:${a.id}`, pageRules(a.config));
   if (!got) {
-    return markUnconfirmed(articleId, a.revision);
+    return markUnconfirmed(articleId, a.revision, claim?.reserved_until);
   }
   // The body is new content: a new revision, so an analysis of the body-less input counts as stale.
   return sql.begin(async (tx) => {
     const [row] = await tx<{ title: string; excerpt: string | null; content_hash: string | null; media: MediaItem[] }[]>`
       SELECT title, excerpt, content_hash, media FROM articles
-      WHERE id = ${articleId} AND revision = ${a.revision} AND body_status <> 'ok' FOR UPDATE`;
+      WHERE ${bodyTarget(articleId, a.revision, claim?.reserved_until)} FOR UPDATE`;
     if (!row) return "skipped";
     const time = a.config.detail?.publishedAtAuthoritative === true ? null : await fillPublicationTime(tx, articleId, got.publishedAt, undefined, got.publicationTime);
     const hash = contentHash({ title: row.title, bodyText: got.text, excerpt: row.excerpt });
@@ -889,9 +916,9 @@ export async function extractArticleBody(articleId: string): Promise<"ok" | "unc
   });
 }
 
-async function markUnconfirmed(articleId: string, revision: number): Promise<"unconfirmed" | "skipped"> {
+async function markUnconfirmed(articleId: string, revision: number, reservation?: string): Promise<"unconfirmed" | "skipped"> {
   const rows = await sql`UPDATE articles SET body_status = 'unconfirmed', updated_at = now()
-    WHERE id = ${articleId} AND revision = ${revision} AND body_status <> 'ok' RETURNING id`;
+    WHERE ${bodyTarget(articleId, revision, reservation)} RETURNING id`;
   return rows.length ? "unconfirmed" : "skipped";
 }
 
@@ -901,16 +928,16 @@ async function markUnconfirmed(articleId: string, revision: number): Promise<"un
  * No article (the link points at someone else's, or X has none) leaves the post "unconfirmed", and
  * the judging steps are told the article was not fetched.
  */
-async function extractXArticle(articleId: string, tweetId: string, revision: number): Promise<"ok" | "unconfirmed" | "skipped"> {
+async function extractXArticle(articleId: string, tweetId: string, revision: number, reservation?: string): Promise<"ok" | "unconfirmed" | "skipped"> {
   const found = await getArticle(tweetId, { purpose: "x_article", subject: `article:${articleId}` });
   const got = found ? xArticleText(found, `https://x.com/i/status/${tweetId}`) : null;
   if (!got) {
-    return markUnconfirmed(articleId, revision);
+    return markUnconfirmed(articleId, revision, reservation);
   }
   return sql.begin(async (tx) => {
     const [row] = await tx<{ title: string; excerpt: string | null; body_text: string | null; x_post: { text?: string } | null; x_article: { title?: string | null; text?: string; html?: string | null } | null }[]>`
       SELECT title, excerpt, body_text, x_post, x_article FROM articles
-      WHERE id = ${articleId} AND revision = ${revision} AND body_status <> 'ok' FOR UPDATE`;
+      WHERE ${bodyTarget(articleId, revision, reservation)} FOR UPDATE`;
     if (!row) return "skipped";
     const block = (a: { title?: string | null; text?: string } | null) => (a ? [a.title ? `# ${a.title}` : "", a.text ?? ""].filter(Boolean).join("\n\n") : "");
     // The post's own text, without an article appended by an earlier extraction (an admin re-run

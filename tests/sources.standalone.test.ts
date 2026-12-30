@@ -21,6 +21,12 @@ import { noiseFiltered } from "@aihot/backend/sources/filters";
 const source = (config: Record<string, unknown>) => ({ id: "test-list", config }) as never;
 
 const pages: Record<string, () => string> = {
+  "/photo-essay": () => article("Film programme", "Program notes about light and movement. ".repeat(15)
+    + '<img src="data:image/jpeg;base64,' + "A".repeat(160_000) + '" data-src="/still.jpg">'
+    + ('<img src="data:image/jpeg;base64,' + "B".repeat(132_000) + '">').repeat(3)
+    + "The closing credits."),
+  "/too-large": () => article("Oversized", "Unbounded output. ".repeat(140_000)),
+  "/dense": () => article("Dense", "<i></i>".repeat(75_000) + "Reader note. ".repeat(40)),
   // A news site's feed: a teaser that ends in "Read the full story", next to a post whose feed carries it whole.
   "/teaser.xml": () =>
     `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">` +
@@ -324,6 +330,39 @@ test("a page of several megabytes is read directly, keeping its tables", async (
   const body = await extractFromUrl(`${site}/large/post`, "article:fixture", {}, { paidFallback: false });
   assert.equal(body?.via, "readability");
   assert.match(body?.html ?? "", /<table>.*LiveClaw.*45\.60.*<\/table>/s);
+});
+
+test("large inline photos leave the article text, linked still and detail metadata intact", async () => {
+  const url = `${site}/photo-essay`;
+  const direct = await extractFromUrl(url, "article:fixture", {}, { paidFallback: false });
+  const detail = await fetchDetail(url, source({ detail: { titleSelector: "h1" } }), { title: true, summary: false, date: true, body: true });
+  assert.equal(detail.title, "Film programme");
+  assert.equal(detail.publishedAt?.toISOString(), "2026-09-23T12:00:00.000Z");
+  for (const body of [direct, detail.body]) {
+    assert.ok(body?.text.includes("The closing credits."));
+    assert.ok(body?.html.includes("/still.jpg"));
+    assert.ok(!body?.html.includes("data:image/jpeg"));
+    assert.equal(body?.publishedAt?.toISOString(), detail.publishedAt.toISOString());
+  }
+});
+
+test("embedded feed bodies also limit cumulative image data before normalizing promotions", () => {
+  const article = '<p>Intro.</p><p class="promo">Advert</p><figure>'
+    + ('<img src="data:image/jpeg;base64,' + "C".repeat(24_000) + '">').repeat(12)
+    + '<img src="data:image/jpeg;base64,' + "D".repeat(150_000) + '" data-original="/still.jpg">'
+    + '<figcaption>End credits</figcaption></figure>';
+  const html = sanitizeBody(article, site);
+  assert.ok(html.length < 140_000);
+  assert.ok(html.includes("data:image/jpeg"));
+  assert.ok(!html.includes("Advert") && html.includes("/still.jpg") && html.includes("End credits"));
+});
+
+test("a dense or oversized page cannot block the next extraction or return a partial body", async () => {
+  const read = (path: string) => extractFromUrl(site + path, "article:fixture", {}, { paidFallback: false });
+  const [dense, large, normal] = await Promise.all([read("/dense"), read("/too-large"), read("/zh/post")]);
+  assert.ok(dense === null);
+  assert.ok(large === null);
+  assert.ok(normal?.text.includes("智能体现在"));
 });
 
 test("a source's language is an Accept-Language value, refused by kinds that read no pages", () => {

@@ -9,8 +9,8 @@ import { config } from "@aihot/backend/config";
 import { closeDb, sql } from "@aihot/backend/db";
 import { extractArticleBody, extractFromUrl, pageRules } from "@aihot/backend/content/extract";
 import { upsertMaterial } from "@aihot/backend/content/materials";
-import { getBoss, stopBoss } from "@aihot/backend/jobs/queue";
-import { queueProcessing, registerExtractionJobs } from "@aihot/backend/jobs/content";
+import { enqueue, getBoss, QUEUES, stopBoss } from "@aihot/backend/jobs/queue";
+import { queueProcessing, registerExtractionJobs, sweepUnprocessed } from "@aihot/backend/jobs/content";
 import { rerun } from "@aihot/backend/admin/content";
 import { fetchDetail } from "@aihot/backend/sources/web-list";
 import { fetchJsonList } from "@aihot/backend/sources/json-list";
@@ -59,6 +59,7 @@ before(async () => {
   await sql`UPDATE budgets SET per_minute=1000,per_hour=1000,per_day=1000 WHERE service='socialdata'`;
   // Jina stopped: a page without a readable body stays without one.
   await sql`UPDATE budgets SET per_minute=0,per_hour=0,per_day=0 WHERE service='jina'`;
+  await registerExtractionJobs(await getBoss());
 });
 after(async () => { page.close(); await socialdata.close(); await stopBoss(); await closeDb(); });
 const reset = (count = 1, empty = false) => { presentationHtml = null; hold = { entered: gate(), release: gate(), count, empty }; };
@@ -170,6 +171,76 @@ test("an audited RSS presentation refresh uses the source body without substitut
   assert.match(stored!.body_html, /rss-chart/);
 });
 
+async function completed(job: string | null) {
+  assert.ok(job);
+  const boss = await getBoss();
+  for (const worker of boss.getWipData()) if (worker.name === QUEUES.extractBody) boss.notifyWorker(worker.id);
+  const deadline = Date.now() + 12_000;
+  while ((await sql`SELECT state FROM pgboss.job WHERE id=${job}`)[0]?.state !== "completed") {
+    assert.ok(Date.now() < deadline, "extraction worker did not finish");
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+}
+
+test("a delayed response cannot write over a new extraction reservation on the same revision", async () => {
+  reset();
+  const { articleId } = await upsertMaterial({ sourceId, url: `${base}/${tag()}`, title: "Original", via: "fetch" });
+  const job = await queueProcessing(articleId, { step: "extract" });
+  await hold.entered.promise;
+  try {
+    await sql`UPDATE articles SET processing_retry_at = now() + interval '20 minutes' WHERE id=${articleId}`;
+  } finally { hold.release.open(); }
+  await completed(job);
+  const row = await state(articleId);
+  assert.equal(row.revision, 1);
+  assert.equal(row.body_status, "pending");
+});
+
+test("the sweep settles a crashed last extraction, ignores stale jobs and permits an audited retry", async () => {
+  reset();
+  hold.release.open();
+  const { articleId } = await upsertMaterial({ sourceId, url: `${base}/${tag()}`, title: "Original", excerpt: "Feed excerpt", via: "fetch" });
+  // The process exited after reserving its last attempt, without ever running its catch block.
+  await sql`UPDATE articles SET processing_attempts=3, processing_retry_at=now()-interval '1 minute',
+            created_at=now()-interval '15 minutes', processing_attempt_tag='admin:prior-evaluation' WHERE id=${articleId}`;
+  await sweepUnprocessed();
+  const [job] = await sql`SELECT id FROM pgboss.job WHERE name=${QUEUES.extractBody} AND data->>'articleId'=${articleId}`;
+  await completed(job?.id);
+  const [row] = await sql`SELECT body_status,excerpt,processing_attempts,processing_retry_at FROM articles WHERE id=${articleId}`;
+  assert.deepEqual({ ...row }, { body_status: "unconfirmed", excerpt: "Feed excerpt", processing_attempts: 0, processing_retry_at: null });
+  const [analysis] = await sql`SELECT data FROM pgboss.job WHERE name=${QUEUES.analyze} AND data->>'articleId'=${articleId}`;
+  assert.deepEqual(analysis?.data, { articleId, attemptTag: "admin:prior-evaluation" });
+
+  await completed(await enqueue(QUEUES.extractBody, { articleId }));
+  assert.equal(hold.count, 1, "neither the sweep nor a delayed duplicate may fetch an exhausted page");
+  await sql`UPDATE articles SET processing_state='analyzed' WHERE id=${articleId}`;
+  const manual = await rerun(articleId, "extract", "new-extraction", "test");
+  await completed(manual!.jobId);
+  assert.equal(hold.count, 0);
+  assert.equal((await state(articleId)).body_status, "ok");
+});
+
+test("a caught failure counts once, late jobs respect the backoff, and the third failure falls back", async () => {
+  reset();
+  hold.failed = true;
+  hold.release.open();
+  const source = `${sourceId}-retry`;
+  await sql`INSERT INTO sources(id,name,kind) VALUES (${source},'Extraction retry','x_search')`;
+  const { articleId } = await upsertMaterial({ sourceId: source, url: `https://x.com/author/status/${Date.now()}`, title: "Original", via: "fetch",
+    xPost: { tweetId: `${Date.now()}7`, authorName: "Author", handle: "author", text: "https://x.com/i/article/123" } });
+  const hits = socialdata.hits();
+  await completed(await queueProcessing(articleId));
+  await completed(await enqueue(QUEUES.extractBody, { articleId }));
+  const [retry] = await sql`SELECT body_status,processing_attempts,processing_retry_at > now() AS waiting,processing_error IS NOT NULL AS failed FROM articles WHERE id=${articleId}`;
+  assert.deepEqual({ ...retry }, { body_status: "pending", processing_attempts: 1, waiting: true, failed: true });
+  assert.equal(socialdata.hits(), hits + 1);
+  await sql`UPDATE articles SET processing_attempts=2, processing_retry_at=now()-interval '1 minute' WHERE id=${articleId}`;
+  await completed(await queueProcessing(articleId));
+  const [settled] = await sql`SELECT body_status,processing_attempts,processing_retry_at FROM articles WHERE id=${articleId}`;
+  assert.deepEqual({ ...settled }, { body_status: "unconfirmed", processing_attempts: 0, processing_retry_at: null });
+  assert.equal((await sql`SELECT 1 FROM pgboss.job WHERE name=${QUEUES.analyze} AND data->>'articleId'=${articleId}`).length, 1);
+});
+
 // The worker's error path is also a write: a late provider error must not add retry state to a
 // newer, complete report. Exercise pg-boss's actual callback rather than only the extractor.
 test("an obsolete extraction failure cannot penalize a newer complete report", async () => {
@@ -181,15 +252,14 @@ test("an obsolete extraction failure cannot penalize a newer complete report", a
     xPost: { tweetId: `${Date.now()}9`, authorName: "Author", handle: "author", text: "https://x.com/i/article/123" } };
   const { articleId } = await upsertMaterial(material);
   const job = await queueProcessing(articleId);
-  await registerExtractionJobs(await getBoss());
   await hold.entered.promise;
-  try { await upsertMaterial({ ...material, title: "Corrected", bodyText: "Complete corrected body" }); }
-  finally { hold.release.open(); }
-  const deadline = Date.now() + 12_000;
-  while ((await sql`SELECT state FROM pgboss.job WHERE id=${job!}`)[0]?.state !== "completed") {
-    assert.ok(Date.now() < deadline, "extraction worker did not finish");
-    await new Promise(resolve => setTimeout(resolve, 20));
-  }
+  try {
+    const [reserved] = await sql`SELECT processing_attempts, processing_retry_at > now() AS waiting, processing_queued_at FROM articles WHERE id=${articleId}`;
+    assert.deepEqual({ ...reserved }, { processing_attempts: 1, waiting: true, processing_queued_at: null },
+      "a hard crash before the response must leave a counted attempt for the sweep");
+    await upsertMaterial({ ...material, title: "Corrected", bodyText: "Complete corrected body" });
+  } finally { hold.release.open(); }
+  await completed(job);
   const [row] = await sql`SELECT body_status,processing_attempts,processing_error,processing_retry_at FROM articles WHERE id=${articleId}`;
   assert.deepEqual({ ...row }, { body_status: "ok", processing_attempts: 0, processing_error: null, processing_retry_at: null });
 });

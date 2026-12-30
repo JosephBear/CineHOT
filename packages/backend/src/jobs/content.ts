@@ -211,33 +211,54 @@ export async function registerContentJobs(boss: PgBoss) {
  */
 export async function registerExtractionJobs(boss: PgBoss) {
   await work(boss, QUEUES.extractBody, { localConcurrency: 4, pollingIntervalSeconds: 2 }, async ({ articleId }) => {
-    const [input] = await sql<{ revision: number }[]>`SELECT revision FROM articles WHERE id = ${articleId}`;
-    if (!input) return { state: "missing" };
-    try {
-      const state = await extractArticleBody(articleId);
-      // Extraction's failures do not count against the analysis that follows (a new revision starts over anyway).
-      if (state !== "skipped") await sql`UPDATE articles SET processing_attempts = 0, processing_retry_at = NULL WHERE id = ${articleId} AND revision = ${input.revision}`;
-      // A newer revision may still need a body after this task's result was discarded.
-      await queueProcessing(articleId);
-      return { state };
-    } catch (error) {
-      // A deploy is not the article's failure: pg-boss retries this job after the restart, as for analysis.
-      if (shutdownSignal.signal.aborted) throw error;
-      const message = String(error instanceof Error ? error.message : error).slice(0, 500);
-      const [a] = await sql<{ processing_attempts: number }[]>`
-        UPDATE articles SET processing_attempts = processing_attempts + 1, processing_error = ${`extract: ${message}`},
-          processing_queued_at = NULL, processing_retry_at = now() + interval '10 minutes'
-        WHERE id = ${articleId} AND revision = ${input.revision} AND body_status <> 'ok' RETURNING processing_attempts`;
-      if (!a) {
-        await queueProcessing(articleId);
-        return { state: "skipped" };
-      }
-      if (a.processing_attempts < MAX_EXTRACT_FAILURES) return { state: "retrying" };
-      await sql`UPDATE articles SET body_status = 'unconfirmed', processing_attempts = 0, processing_retry_at = NULL
-        WHERE id = ${articleId} AND revision = ${input.revision} AND body_status = 'pending'`;
+    // A fatal worker exit never reaches catch. Reserve the attempt before touching the page, and
+    // let the sweep recover it after ten minutes. pg-boss may redeliver or create another job even
+    // while this one runs; only one can claim a pending, due article.
+    const due = sql`id = ${articleId} AND processing_state = 'new' AND body_status = 'pending'
+      AND (processing_retry_at IS NULL OR processing_retry_at <= now())`;
+    const giveUp = sql`body_status = 'unconfirmed', processing_attempts = 0, processing_retry_at = NULL, processing_queued_at = NULL`;
+    const [input] = await sql<{ revision: number; processing_attempts: number; reserved_until: string }[]>`
+      UPDATE articles SET processing_attempts = processing_attempts + 1, processing_queued_at = NULL,
+        processing_retry_at = now() + interval '10 minutes'
+      WHERE ${due} AND processing_attempts < ${MAX_EXTRACT_FAILURES}
+      RETURNING revision, processing_attempts, processing_retry_at::text AS reserved_until`;
+    if (!input) {
+      // The last attempt may have died without settling. Never start a fourth fetch.
+      const [exhausted] = await sql`UPDATE articles SET ${giveUp}, processing_error = 'extract: interrupted at retry limit'
+        WHERE ${due} AND processing_attempts >= ${MAX_EXTRACT_FAILURES} RETURNING id`;
+      if (!exhausted) return { state: "skipped" };
       await queueProcessing(articleId);
       return { state: "unconfirmed" };
     }
+
+    // A manual retry can reset the counters even without a revision change. Compare the reservation
+    // as text on both sides so a JS Date never truncates PostgreSQL microseconds.
+    const reserved = sql`id = ${articleId} AND revision = ${input.revision} AND processing_state = 'new'
+      AND processing_retry_at::text = ${input.reserved_until}`;
+    let state;
+    try {
+      state = await extractArticleBody(articleId, input);
+    } catch (error) {
+      // A graceful deploy does not consume an attempt. pg-boss retries the job after restart.
+      if (shutdownSignal.signal.aborted) {
+        await sql`UPDATE articles SET processing_attempts = processing_attempts - 1, processing_retry_at = NULL
+          WHERE ${reserved} AND body_status = 'pending'`;
+        throw error;
+      }
+      const message = String(error instanceof Error ? error.message : error).slice(0, 500);
+      const exhausted = input.processing_attempts >= MAX_EXTRACT_FAILURES;
+      const [failed] = await sql`UPDATE articles SET processing_error = ${`extract: ${message}`},
+          ${exhausted ? giveUp : sql`processing_queued_at = NULL, processing_retry_at = now() + interval '10 minutes'`}
+        WHERE ${reserved} AND body_status = 'pending' RETURNING id`;
+      if (!failed) return { state: "skipped" };
+      if (!exhausted) return { state: "retrying" };
+      state = "unconfirmed";
+    }
+    if (state === "skipped") return { state };
+    // An extracted body can create a new revision, which already starts with fresh counters.
+    await sql`UPDATE articles SET processing_attempts = 0, processing_retry_at = NULL WHERE ${reserved}`;
+    await queueProcessing(articleId);
+    return { state };
   });
 }
 

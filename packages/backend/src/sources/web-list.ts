@@ -2,15 +2,16 @@
 import * as cheerio from "cheerio";
 import { marked } from "marked";
 import { guardedFetch, languageHeaders, requireOk } from "../lib/http-fetch.ts";
-import { contentDocument, UnavailablePageError } from "../lib/page-content.ts";
+import { boundedImageHtml, contentDocument, UnavailablePageError } from "../lib/page-content.ts";
 import { fetchListing } from "./listing-fetch.ts";
 import { identityKeyForUrl, normalizeUrl } from "../lib/url.ts";
 import { collapseWhitespace, stripTags } from "../lib/text.ts";
-import { isSignInRedirect, isSignInUrl, pagePublicationDate, pageRules, readableDocument, type ExtractedBody } from "../content/extract.ts";
+import { articleDocument, isSignInRedirect, isSignInUrl, pagePublicationDate, pageRules, readableDocument, type ExtractedBody, type PageRules } from "../content/extract.ts";
+import { parseIsolated } from "../content/page-parser.ts";
 import { sanitizeBody } from "../content/sanitize.ts";
 import { articleCover } from "../content/cover.ts";
 import { JINA_PREFIX, jinaRead } from "../providers/jina.ts";
-import { articleUtcOffset, readPublicationDate, readRelativeDate, type PublicationDate } from "./dates.ts";
+import { readPublicationDate, readRelativeDate, type PublicationDate } from "./dates.ts";
 import { FetchError, type Candidate, type SourceRow } from "./types.ts";
 
 
@@ -147,7 +148,7 @@ export function fromMarkdown(md: string, base: string, source: SourceRow): Candi
 
 export function fromHtml(html: string, base: string, source: SourceRow): Candidate[] {
   const c = source.config;
-  const $ = cheerio.load(html);
+  const $ = cheerio.load(boundedImageHtml(html));
   const out: Candidate[] = [];
   const seen = new Set<string>();
   const listing = String(c.url ?? base).replace(JINA_PREFIX, "");
@@ -197,7 +198,7 @@ function headingDate(title: string, utcOffset = "+08:00"): PublicationDate | und
 
 /** Intercom renders each date heading and paragraph in sibling blocks, with persistent heading IDs. */
 function fromIntercomChangelog(html: string, base: string, source: SourceRow): Candidate[] {
-  const $ = cheerio.load(html);
+  const $ = cheerio.load(boundedImageHtml(html));
   const out: Candidate[] = [];
   $("article .intercom-interblocks-subheading3:has(h3[id]), article .intercom-interblocks-subheading:has(h2[id])").each((_i, node) => {
     const block = $(node);
@@ -230,7 +231,7 @@ function fromIntercomChangelog(html: string, base: string, source: SourceRow): C
 }
 
 function fromDocusaurusChangelog(html: string, base: string, source: SourceRow): Candidate[] {
-  const $ = cheerio.load(html);
+  const $ = cheerio.load(boundedImageHtml(html));
   const out: Candidate[] = [];
   const offset = source.config.publishedAtUtcOffset;
   // A date heading is no update itself: it dates the updates under it, up to the next h2.
@@ -366,7 +367,7 @@ async function fromMimoHome(html: string, base: string, source: SourceRow): Prom
  * No page scripts or embedded credentials are executed or used.
  */
 async function fromCineHelloHome(html: string, base: string, source: SourceRow): Promise<Candidate[]> {
-  const $ = cheerio.load(html);
+  const $ = cheerio.load(boundedImageHtml(html));
   const urls = new Set<string>();
   for (const el of $(".news-list a.title[href]").toArray()) {
     const href = absolute($(el).attr("href"), base);
@@ -432,25 +433,48 @@ export interface DetailNeed {
  * text ("Published Time: …", "# Heading"), so that paid rendering is bought only when such a rule is
  * needed; selectors and page metadata read the page's own HTML.
  */
-export async function fetchDetail(url: string, source: SourceRow, need: DetailNeed): Promise<PublicationDate & { title: string | null; summary: string | null; body: ExtractedBody | null }> {
+export async function fetchDetail(url: string, source: SourceRow, need: DetailNeed): Promise<DetailResult> {
   const d = source.config.detail ?? {};
-  const offset = articleUtcOffset(source.config);
   const jinaListing = String(source.config.url ?? "").startsWith(JINA_PREFIX);
   const dateInJina = need.date && jinaListing && !!d.publishedAtRegex;
   const titleInJina = need.title && jinaListing && !!d.titleRegex;
   const jina = dateInJina || titleInJina ? (await jinaRead(url, { purpose: "source_detail", subject: `source:${source.id}` })).raw : null;
-  let html: string | null = null;
-  let page: { document: ReturnType<typeof contentDocument>; url: string; whole: boolean } | null = null;
+  const detail = { d, need, dateInJina, titleInJina, jina, rules: pageRules(source.config) };
   if ((need.date && !dateInJina) || (need.title && !titleInJina) || need.summary) {
     // The rules read a page's head and byline. A page past the size limit (a long paper with inline
     // figures) is read up to it rather than failing on every run; a body cut there is not kept.
     const res = requireOk(await guardedFetch(url, { headers: languageHeaders(source.config.acceptLanguage), timeoutMs: 20_000, truncate: true }), "detail");
     // A sign-in form is no detail page: its title, date and text are not the post's.
     if (isSignInRedirect(url, res.url)) throw new UnavailablePageError("redirected to a sign-in form");
-    html = res.text();
-    page = { document: contentDocument(html), url: res.url, whole: !res.truncated && /html/.test(res.headers.get("content-type") ?? "") };
+    const type = res.headers.get("content-type") ?? "";
+    const result = await parseIsolated(res.body, { ...detail, format: "detail", url: res.url, type, whole: !res.truncated && /html/.test(type) });
+    // The cover lookup uses the store, which only the parent has access to.
+    if (result.body) result.body.cover = await articleCover(result.body.cover ?? null, url, res.url);
+    return result;
   }
-  const $ = html === null ? null : cheerio.load(html);
+  return parseDetail(null, { ...detail, url, whole: false });
+}
+
+export type DetailResult = PublicationDate & { title: string | null; summary: string | null; body: ExtractedBody | null };
+export interface DetailInput {
+  url: string;
+  whole: boolean;
+  need: DetailNeed;
+  d: SourceRow["config"];
+  rules: PageRules;
+  dateInJina: boolean;
+  titleInJina: boolean;
+  jina: string | null;
+}
+
+export function parseDetail(html: string | null, input: DetailInput): DetailResult {
+  const { need, d, dateInJina, titleInJina, jina, rules } = input;
+  const offset = rules.utcOffset;
+  const page = html === null ? null : articleDocument(html);
+  // A truncated paper may end with megabytes of a single text node. Only its metadata is
+  // needed. htmlparser2 reads the fragment without parse5's per-character text allocations.
+  const $ = html === null ? null : cheerio.load(page?.reduced ? page.document.toString() : html,
+    input.whole ? null : { xml: { xmlMode: false } });
 
   let date: PublicationDate = { publishedAt: null, publicationTime: null };
   if (need.date) {
@@ -478,11 +502,9 @@ export async function fetchDetail(url: string, source: SourceRow, need: DetailNe
 
   // The body last, from the same document: Readability changes what it reads.
   let body: ExtractedBody | null = null;
-  if (need.body && page?.whole && !d.bodyUrlSuffix) {
-    try { body = readableDocument(page.document, page.url, pageRules(source.config)); }
+  if (need.body && page && input.whole && !d.bodyUrlSuffix) {
+    try { body = readableDocument(page.document, input.url, rules); }
     catch { /* A failed extraction must not discard the detail metadata. */ }
-    // Outside it: a failure of the store while checking the cover fails the read, which is retried.
-    if (body) body = { ...body, cover: await articleCover(body.cover ?? null, url, page.url) };
   }
   return { ...date, title, summary, body };
 }

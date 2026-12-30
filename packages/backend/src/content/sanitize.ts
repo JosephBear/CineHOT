@@ -4,6 +4,7 @@ import * as cheerio from "cheerio";
 import sanitizeHtml from "sanitize-html";
 import { addressRuns } from "@aihot/contracts/addresses";
 import { isNonArticleImage } from "../lib/image-url.ts";
+import { boundedImageHtml } from "../lib/page-content.ts";
 import { normalizeVideos } from "./video.ts";
 
 const ALLOWED_TAGS = [
@@ -43,7 +44,7 @@ const DROP_WHOLE = [
 ];
 
 export function sanitizeBody(html: string, baseUrl?: string): string {
-  const cleaned = sanitizeHtml(dropNonBodyMarkup(html), {
+  const cleaned = sanitizeHtml(dropNonBodyMarkup(boundedImageHtml(html)), {
     allowedTags: ALLOWED_TAGS,
     nonTextTags: DROP_WHOLE,
     allowedAttributes: {
